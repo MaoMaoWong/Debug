@@ -1,0 +1,49 @@
+# ============================================================
+# UPRE_DEBUG —— 2027 RoboCon 下位机调试工程（STM32H723ZGTx / Keil MDK）
+# ============================================================
+
+# ---- 本地库副本 ----
+# 2027LIMITI-ROBOCON_underlying_library 是独立 git 仓库（驱动/算法库），
+# 单独克隆维护、按需拷进 APP/，不纳入本仓库。
+2027LIMITI-ROBOCON_underlying_library/
+
+# ---- Keil MDK 编译产物 ----
+MDK-ARM/UPRE/
+*.uvguix.*
+*.uvgui.*
+*.o
+*.d
+*.crf
+*.axf
+*.elf
+*.hex
+*.bin
+*.s19
+*.map
+*.lst
+*.lnp
+*.dep
+*.htm
+*.iex
+*.sct
+*.bak
+*.__i
+*._ia
+*.build_log.htm
+JLinkLog.txt
+JLinkSettings.ini
+
+# ---- CMSIS-DSP 预编译库 ----
+# 本工程未启用 CMSIS-DSP（uvprojx 中无引用），Lib/ 下 164MB 全平台二进制不入库；
+# 头文件保留，CubeMX 需要时可自行重新生成。
+Drivers/CMSIS/DSP/Lib/
+
+# ---- IDE / 系统杂项 ----
+.vs/
+.vscode/
+.idea/
+*.swp
+*.tmp
+Thumbs.db
+desktop.ini
+.DS_Store
