@@ -3,9 +3,11 @@
 # ============================================================
 
 # ---- 本地库副本 ----
-# 2027LIMITI-ROBOCON_underlying_library 是独立 git 仓库（驱动/算法库），
-# 单独克隆维护、按需拷进 APP/，不纳入本仓库。
+# 下面两个都是独立 git 仓库，单独克隆维护、按需拷进 APP/，不纳入本仓库。
+# 2027LIMITI-ROBOCON_underlying_library：驱动库/算法库
+# 2027LIMITI-ROBOCON_mechanism_library：机构层库（底盘/通信/机构解算）
 2027LIMITI-ROBOCON_underlying_library/
+2027LIMITI-ROBOCON_mechanism_library/
 
 # ---- Keil MDK 编译产物 ----
 MDK-ARM/UPRE/
