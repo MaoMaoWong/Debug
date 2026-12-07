@@ -28,6 +28,8 @@ MDK-ARM/UPRE/
 *.htm
 *.iex
 *.sct
+# 例外：patch/UPRE.sct 是手写的分散加载文件，必须入库
+!patch/*.sct
 *.bak
 *.__i
 *._ia

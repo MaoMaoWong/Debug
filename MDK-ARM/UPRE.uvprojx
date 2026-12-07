@@ -7,6 +7,7 @@
       <TargetName>UPRE</TargetName>
       <ToolsetNumber>0x4</ToolsetNumber>
       <ToolsetName>ARM-ADS</ToolsetName>
+      <uAC6>1</uAC6>
       <TargetOption>
         <TargetCommonOption>
           <Device>STM32H723ZGTx</Device>
@@ -354,7 +355,7 @@
             </VariousControls>
           </Aads>
           <LDads>
-            <umfTarg>1</umfTarg>
+            <umfTarg>0</umfTarg>
             <Ropi>0</Ropi>
             <Rwpi>0</Rwpi>
             <noStLib>0</noStLib>
@@ -363,7 +364,7 @@
             <TextAddressRange />
             <DataAddressRange />
             <pXoBase />
-            <ScatterFile />
+            <ScatterFile>..\patch\UPRE.sct</ScatterFile>
             <IncludeLibs />
             <IncludeLibsPath />
             <Misc />
@@ -575,6 +576,16 @@
               <FileName>port.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Middlewares/Third_Party/FreeRTOS/Source/portable/RVDS/ARM_CM4F/port.c</FilePath>
+            </File>
+          </Files>
+        </Group>
+        <Group>
+          <GroupName>patch</GroupName>
+          <Files>
+            <File>
+              <FileName>armv6_O0default_fix.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../patch/armv6_O0default_fix.c</FilePath>
             </File>
           </Files>
         </Group>
