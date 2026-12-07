@@ -1,6 +1,21 @@
 # 2027LIMITI-ROBOCON_underlying_library 通读笔记
 
-> 位置：`.\2027LIMITI-ROBOCON_underlying_library`（分支 `maomao`，HEAD `0f8a2ce`，2026.12.02）
+> 位置：`.\2027LIMITI-ROBOCON_underlying_library`（分支 `main`，HEAD `edfe38f`，2026.12.07）
+>
+> **2026.12.07 拉取更新**（`0f8a2ce` → `edfe38f`，14 个提交）要点：
+> 1. **DT35 的 CAN ID 改为 `0x611–0x614`**（原来 0x301–0x304），解析改为
+>    `index = Identifier - DT35_ID_MIN`，头注释与代码不一致的老问题一并消解。
+> 2. **新旧高擎的符号冲突已彻底解决**：`HighTorque_driver` 整体重写（`#error` 那段
+>    已不存在，可编译）；S2 改名 `HighTorqueS2_t` / `HighTorqueS2[]` / `HIGHTORQUES2_NUM`。
+> 3. **`peripheral_common/log_common.*`、`frame_unpack_common.*`、`tools/log_decoder.py`
+>    全部删除** → CAN 日志那条链路已下线，日志只剩 `debuglog_sys`。
+> 4. `upper_computer` 重构：`debuglog_receive` 删除，合并为新的 `communication_debuglog`
+>    包；`USB_communication` 增加 `src/` 子目录。
+> 5. 灯带 DMA bug 修复、码盘驱动小优化、新增 `patch/lower_computer.sct`。
+> 6. **`MG4005_Init` 仍未给 `Motor->Handle` 赋值**（老 bug 依旧在，见 5.2）。
+>
+> 编码提醒：库里的 `.c/.h` 是 **GBK/GB2312** 编码（UTF-8 打开中文注释会乱码），
+> 编辑时把编辑器编码切成 GBK，否则中文注释会被破坏。
 > 用途：RoboCon 2027 下位机的**驱动库 + 算法库**，不含应用层逻辑。所有模块都是"零件"，
 > 由各个工程（LEG / Handler_27 / MOTORTEST / VALVE / UPRE）按需拷进自己的
 > `APP/common`、`APP/driver` 目录编译。
@@ -65,11 +80,13 @@
 | 文件 | 作用 | 关键点 |
 |---|---|---|
 | `fdcan_common` | 过滤器批量配置 + 发帧封装 | `DataLength` 是**字节数**；结构体必须清零 |
-| `frame_unpack_common` | 与协议无关的串口防粘包/半包/重同步/超时 | 优于各驱动自己解 |
 | `usart_rs485_common` | RS485 半双工 DMA 收发 + 环形缓冲 | 单写者(中断)/单读者(主循环) |
-| `log_common` | **CAN 输出**的 printf 风格日志（LOG_E/W/I/D） | 与 debuglog_sys 是两套 |
 | `can_common` | 经典 CAN 极简封装 | |
 | `usb_common` | USB CDC 收发 | 用库给的回调，别用官方回调 |
+
+> 2026.12.07 起 `log_common`（CAN 日志）与 `frame_unpack_common`（串口解帧）已从库中删除，
+> 日志统一走 `debug_and_log/debuglog_sys`。若老工程依赖它们，需要自己从历史提交取回
+> （`git show edfe38f~N:peripheral_common/log_common.c`）。
 
 ### 3.3 debug_and_log
 
@@ -91,8 +108,8 @@
 | `ho7213_driver` | HO7213 中空关节 | **FDCAN FD** | 500 µs 应答⇒1ms 最多 2 台 |
 | `MG4005_driver` | MG4005 | 经典 CAN | **有 bug：Handle 未赋值** |
 | `HT_driver` | 海泰 | 经典 CAN | |
-| `HighTorque_driver` | 老高擎 | **FDCAN FD** 扩展 ID | **有 bug：编译不过** |
-| `HighTorqueS2_driver` | 新高擎 GD | 经典 CAN 扩展 ID | 仅 MIT；与上面符号冲突 |
+| `HighTorque_driver` | 老高擎 | **FDCAN FD** 扩展 ID | 2026.12.2 重写，原先编译不过的问题已修 |
+| `HighTorqueS2_driver` | 新高擎 GD | 经典 CAN 扩展 ID | 仅 MIT；已改名 `HighTorqueS2_t`，与老高擎不再冲突 |
 | `GO_driver` | Unitree GO-M8010-6 | UART/RS485 | 阻塞单机 |
 | `go8010_driver` | 同上 | RS485 | 非阻塞多机轮询；二者符号冲突 |
 | `DrEmpower_can` | 大然 PDA-04 | 经典 CAN | 阻塞读 3 ms、save 200 ms |
@@ -102,7 +119,7 @@
 | 传感器 | 接口 | 输出 | 备注 |
 |---|---|---|---|
 | BRT 码盘 | 经典 CAN，主站轮询 | 位移 m | 必须给两个**不同**安装角，否则 NaN |
-| DT35 激光 | ① CAN 0x301–0x304 ② IO-Link | m | 两条路径互不相通（见 5.3） |
+| DT35 激光 | ① CAN **0x611–0x614** ② IO-Link | m | 两条路径互不相通（见 5.3） |
 | J100 激光 | RS485 自定义协议 | **mm**（注意单位） | 无 DE 方向控制 |
 | 光电门 | GPIO EXTI 双边沿 | 次数/时间戳 | 一次遮挡 **+2** |
 | YIS512 IMU | CAN 扩展帧 0x0CF02959 / 0x0CF03059 | 欧拉°/四元数 | 字段序是 pitch,roll,yaw |
@@ -158,17 +175,19 @@ M3508/M2006/C620 系列**上电首帧角度即零点**；J60 上电必须使能�
 ## 5. 已知缺陷清单（接手前必须知道）
 
 ### 5.1 编译/链接级问题
-- **`HighTorque_driver.c:405-408`**：`#else` 缺失，`#error FDCAN unsupported` 在
-  `#ifdef FDCAN_SUPPORT` 内无条件触发 → **该文件编译不过**。
-- **`go8010_driver.h` 与 `GO_driver.h` 符号冲突**（`GO_MODE_FOC` 枚举 vs 宏）。
-- **`HighTorque_driver` 与 `HighTorqueS2_driver` 全面冲突**（`HighTorque_t`、数组、
-  `HighTorque_Init` 同名不同签名）→ 不能同时链进一个工程。
+- ~~**`HighTorque_driver.c:405-408`** 的 `#error FDCAN unsupported` 无条件触发~~ →
+  **2026.12.2 已随文件重写消失**，现在可正常编译。
+- **`go8010_driver.h` 与 `GO_driver.h` 符号冲突**（`GO_MODE_FOC` 枚举 vs 宏）——**仍在**。
+- ~~**`HighTorque_driver` 与 `HighTorqueS2_driver` 全面冲突**~~ → **已解决**：S2 改名
+  `HighTorqueS2_t` / `HighTorqueS2[]` / `HIGHTORQUES2_NUM`，可同时链进一个工程。
 - `iolink_master_dl.c:24` 的 `extern uint16_t processData;` **全库无定义**，
   应用不定义就链接失败。
 
 ### 5.2 逻辑级问题（会静默失效）
 - **`MG4005_Init` 从不赋值 `Motor->Handle`**（`GroupInit` 的 hfdcan/Filter 参数未使用）
   → 每次发帧都是 NULL handle，怀疑直接 HardFault；且没装过滤器。
+  **⚠ 2026.12.07 复核：`MG4005_driver.c:12-26` 仍未赋值，`MG4005_Send` 第 34 行依旧用
+  `Motor->Handle`（初值为 0）——此 bug 在 main 分支上依然存在，用 MG4005 前必须自己补。**
 - `HT_driver`：位置模式**拒绝负目标**（不发帧，电机保持上一条指令）；离线或 ≥90 ℃
   时每个周期都发 `HT_TurnOff()` 刷屏。
 - `HighTorqueS2`：反馈 ID 掩码 `0x7F` 可到 127，但数组只有 0..126 → **越界一字节**；
@@ -187,11 +206,13 @@ L6360_driver.c  (I2C 寄存器 + UART C/Q 半双工, 硬编码 huart1/hi2c1/PA12
    └ iolink_master_dl.c  (Type 2.2 M-sequence, 6bit checksum seed 0x52, ISDU 分段)
         └ dt35_driver.c  (6 个 ISDU 参数 setter, 只管**写参数**)
              ↑ 没有"读测量值"的函数，也没有把 PD 写成 dt35_group 的代码
-dt35_receive.c  (独立的 CAN 路径, 只吃 FDCAN 0x301–0x304)
+dt35_receive.c  (独立的 CAN 路径, 只吃 FDCAN **0x611–0x614**)
 ```
 → **IO-Link 栈与 `dt35_group` 之间零连接**，glue 代码必须自己写；且 PD 是**大端**、
 CAN 侧按**小端**解，补 glue 时必须换字节序。
-另：`dt35_receive.h:4` 注释写 0x101–0x104，代码是 0x301–0x304。
+另：2026.12.6 已把 CAN ID 从 0x301–0x304 改成 **0x611–0x614**
+（`DT35_ID_MIN 0X611` / `DT35_ID_MAX 0X614`，`index = Identifier - DT35_ID_MIN`），
+头注释与代码不一致的老问题随之消解。
 
 ### 5.4 命名/注释不一致
 `BRTEEncoderInit` vs `BRTEncoder*`、`L6360_Set_Buadrate`、`Yis512_Update(Yis512_Typedef *Yis512)`
@@ -201,10 +222,11 @@ CAN 侧按**小端**解，补 glue 时必须换字节序。
 
 ## 6. 调试工作流（本库给出的工具链）
 
-1. **车上打日志**：两套二选一
-   - `log_common` → CAN 输出 → PC 用 `tools/log_decoder.py`（python-can）解成 `.jsonl`
-     `python log_decoder.py --interface pcan --channel PCAN_USBBUS1 --bitrate 1000000 --ids 0x7F0`
-   - `debuglog_sys` → UART/USB → ROS2 节点 `debuglog_receive`（921600）
+1. **车上打日志**：只剩一套（2026.12.7 起）
+   - ~~`log_common` → CAN 输出 → `tools/log_decoder.py`~~ **已从库中删除**
+   - `debuglog_sys` → UART/USB → ROS2 节点 `upper_computer/communication_debuglog`（921600）
+   - 老工程若还依赖 CAN 日志，从历史提交取回：
+     `git show edfe38f~5:peripheral_common/log_common.c`（`tools/log_decoder.py` 同理）。
 2. **看波形**：`Log_Init(..., VOFA_JustFloat, ...)` → VOFA+ 上位机；与 Json 模式**不可共存**。
 3. **半主机/标准库裁剪**：`patch/armv6_O0default_fix.c` 提供 `_sys_*` 桩函数
    （`_sys_exit` 死循环）。
@@ -213,9 +235,11 @@ CAN 侧按**小端**解，补 glue 时必须换字节序。
 
 ---
 
-## 7. 库仓库状态（2026-12-06）
+## 7. 库仓库状态（2026-12-07）
 
-- 分支 `maomao`，HEAD `0f8a2ce`（2026.12.02 王鸿旭）。远端默认分支是 `main`。
+- 当前检出分支 **`main`**，HEAD `edfe38f`（2026.12.07 彭彦熙「修改新高擎设置零点bug」）。
+  远端默认分支也是 `main`。本地另有 `maomao`（`0f8a2ce`，2026.12.02，含王鸿旭未合并的
+  「日志模块与解帧工具」提交）和三个 `backup-*` 历史分支；`maomao` 已落后 main 14 个提交。
   其他分支：`dev`、`DaO`、`KG`、`PHYMAN`、`go8010`、`pyx`、`vesc_driver`、`xhy`。
 - `lower_computer/` **没有纳入版本管理**（`.git/info/exclude` 里 `lower_computer/`），
   是某次 STM32H723 测试工程的本地残留：只有 MDK 编译产物（`.o`/`.d`/`.map`/`.axf`），
@@ -230,7 +254,7 @@ CAN 侧按**小端**解，补 glue 时必须换字节序。
   fdcan/filter/math/pid/speed_planner + FreeRTOS(heap_4/port/tasks/queue/…)。
   **VESC / GO / GM6020 / M2006 / HO7213 / MG4005 / HighTorque / DrEmpower / 日志 / USB
   从未参与过编译验证** —— 这些是需要重点怀疑的部分。
-- `upper_computer/` 是 ROS2 工作空间（`debuglog_receive`、`USB_communication`）。
+- `upper_computer/` 是 ROS2 工作空间（`communication_debuglog`、`USB_communication`）。
 
 ---
 
@@ -239,7 +263,7 @@ CAN 侧按**小端**解，补 glue 时必须换字节序。
 1. 把要用的驱动从库里拷进 `Core/` 之外的新目录（建议 `APP/common` + `APP/driver`，
    保持文件名与库一致，别像 lower_computer 那样改名，会与库后续更新脱节）。
 2. 检查每个要用的驱动：`Handle` 是否真被赋值、过滤器是否装了、ID 是否冲突
-   （库里**没有集中的 CAN ID 表**，DT35 0x301-304 / VESC 0x900+ / YIS512 扩展帧，
+   （库里**没有集中的 CAN ID 表**，DT35 0x611-614 / VESC 0x900+ / YIS512 扩展帧，
    全靠人肉核对）。
 3. 用 `FDCANFilterGroupInit_AndStart` 一次性配完所有过滤器，再把 FDCAN 交给各驱动。
 4. 上电顺序：HAL/CubeMX 外设 → FDCAN Start + 过滤器 → 各驱动 Init → `dt35_reset()`
