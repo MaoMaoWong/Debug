@@ -15,8 +15,8 @@
 #define LEG_GEARRATIO              (3591.0f / 187.0f) // 升降减速比
 #define CHASSIS_MAX_SPEED_RPM      6000.0f       // 底盘电机轴转速上限（rpm）
 #define LEG_TRAVEL_MAX_RPM         200.0f        // 后轮输出轴转速上限（rpm）
-#define LEG_LIFT_MIN_DEG           (-10.0f)      // 升降角度下限（°）
-#define LEG_LIFT_MAX_DEG           200.0f        // 升降角度上限（°）
+#define LEG_LIFT_MIN_RAD           (-0.174532925f) // 升降角度下限（rad）
+#define LEG_LIFT_MAX_RAD           3.4906585f     // 升降角度上限（rad）
 
 /* DT35 格式 3，正对台阶 */
 #define STEP_DT35_INDEX            0U            // CAN1 通道 0~3，对应 0x611~0x614
@@ -37,11 +37,11 @@
 #define STEP_TRAVEL_RPM            40.0f         // 后轮推进速度（输出轴 rpm）
 
 /* 升降输出轴 */
-#define STEP_LIFT_DEG              150.0f        // 抬升目标（°）
-#define STEP_TUCK_DEG              0.0f          // 收回目标（°），上电位置为零
-#define STEP_LIFT_TOL_DEG          2.0f          // 收回容差（°）
-#define STEP_FRONT_CLEAR_DEG       STEP_LIFT_TOL_DEG // 前腿避障允许的剩余角度（°）
-#define STEP_LIFT_RATE_DEG_S       120.0f        // 升降目标变化率（°/s）
+#define STEP_LIFT_RAD              2.61799388f    // 抬升目标（rad）
+#define STEP_TUCK_RAD              0.0f           // 收回目标（rad），上电位置为零
+#define STEP_LIFT_TOL_RAD          0.034906585f   // 收回容差（rad）
+#define STEP_FRONT_CLEAR_RAD       STEP_LIFT_TOL_RAD // 前腿避障允许的剩余角度（rad）
+#define STEP_LIFT_RATE_RAD_S       2.0943951f     // 升降目标变化率（rad/s）
 
 /* J60 绝对角度 */
 #define STEP_VERTICAL_RAD          { -1.5707963f, -1.5707963f } // 左、右竖直角（rad）

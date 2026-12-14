@@ -29,7 +29,9 @@ void LegUpdate(float dt_s);
 /* CAN1 仅传入后轮反馈，CAN2 仅传入升降与关节反馈 */
 void LegParseTravelFeedback(uint32_t id, const uint8_t *data);
 void LegParseFeedback(uint32_t id, const uint8_t *data, uint8_t len);
-void LegSetLiftTarget(uint8_t leg, float output_deg);
+
+// 升降目标与反馈均为输出轴弧度（rad）
+void LegSetLiftTarget(uint8_t leg, float output_rad);
 float LegGetLiftAngle(uint8_t leg);
 void LegHold(void);
 
