@@ -25,6 +25,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "motion.h"
 
 /* USER CODE END Includes */
 
@@ -51,7 +52,7 @@
 osThreadId_t defaultTaskHandle;
 const osThreadAttr_t defaultTask_attributes = {
   .name = "defaultTask",
-  .stack_size = 128 * 4,
+  .stack_size = 768 * 4,
   .priority = (osPriority_t) osPriorityNormal,
 };
 
@@ -114,10 +115,14 @@ void MX_FREERTOS_Init(void) {
 void StartDefaultTask(void *argument)
 {
   /* USER CODE BEGIN StartDefaultTask */
-  /* Infinite loop */
-  for(;;)
+  MotionInit();
+  uint32_t last = osKernelGetTickCount();
+  for (;;)
   {
-    osDelay(1);
+    osDelayUntil(last + 1U);
+    uint32_t now = osKernelGetTickCount();
+    MotionUpdate((float)(now - last) * 0.001f);
+    last = now;
   }
   /* USER CODE END StartDefaultTask */
 }

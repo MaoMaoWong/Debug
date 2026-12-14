@@ -57,6 +57,18 @@ void Error_Handler(void);
 /* USER CODE END EFP */
 
 /* Private defines -----------------------------------------------------------*/
+#define PE4_PGT1_Pin GPIO_PIN_4
+#define PE4_PGT1_GPIO_Port GPIOE
+#define PE4_PGT1_EXTI_IRQn EXTI4_IRQn
+#define PC13_PGT2_Pin GPIO_PIN_13
+#define PC13_PGT2_GPIO_Port GPIOC
+#define PC13_PGT2_EXTI_IRQn EXTI15_10_IRQn
+#define PF1_PGT3_Pin GPIO_PIN_1
+#define PF1_PGT3_GPIO_Port GPIOF
+#define PF1_PGT3_EXTI_IRQn EXTI1_IRQn
+#define PA2_PGT4_Pin GPIO_PIN_2
+#define PA2_PGT4_GPIO_Port GPIOA
+#define PA2_PGT4_EXTI_IRQn EXTI2_IRQn
 
 /* USER CODE BEGIN Private defines */
 
