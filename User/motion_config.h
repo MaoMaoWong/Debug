@@ -8,7 +8,7 @@
 #endif
 
 /* 安装方向，1 正向，-1 反向 */
-#define CHASSIS_DIRS               { -1, 1 }     // 前进时左轮 ID1 角度减小，右轮 ID2 角度增大
+#define CHASSIS_DIRS               { 1, -1 }     // 前进时底盘 ID1 正向，ID2 反向
 #define LEG_LIFT_DIRS              { 1, -1, -1, 1 } // 伸出为正，左前（待复测）、右前、左后、右后
 #define LEG_TRAVEL_DIRS            { 1, -1 }     // 前进时左后轮 ID5 角度增大，右后轮 ID6 角度减小
 
@@ -37,12 +37,24 @@
 #define STEP_APPROACH_MM_S         421.263f      // 底盘接近
 #define STEP_CREEP_MM_S            98.295f       // 底盘慢行
 #define STEP_CLIMB_MM_S            421.263f      // 底盘接管
-#define STEP_TRAVEL_MM_S           83.776f       // 后轮推进
+#define STEP_TRAVEL_MM_S           100.0f        // M2006 后轮推进
 
-/* 手动调试只控制升降和关节，推进由人工完成。 */
+/* 连贯测试，速度单位 mm/s。 */
+#define TEST_TRAVEL_MM_S           STEP_TRAVEL_MM_S
+#define TEST_CHASSIS_MM_S          200.0f        // sensor_gate[3] 触发时底盘 3508 接管
+#define TEST_CHASSIS_DELAY_MS      500U          // sensor_gate[1] 触发后继续推进
+#define TEST_CHASSIS_TIMEOUT_MS    5000U         // 底盘接管后等最后一道门的上限
+#define TEST_GATE_CLEAR_TIMEOUT_MS 2000U         // 升到位后等待动作门稳定通光的上限
+#define TEST_DRIVE_TIMEOUT_MS      15000U        // 2006 推进至 sensor_gate[3] 的上限
+#define TEST_STOP_MM_S             5.0f          // 底盘两轮低于此速度后确认停车
+#define TEST_REAR_DELAY_MS         150U          // sensor_gate[3] 触发至后腿收回的最短间隔
+#define TEST_BRAKE_TIMEOUT_MS      2000U
+
+/* 分步与连贯测试共用的腿部轨迹。 */
 #define MANUAL_LIFT_DURATION_MS    3000U         // 四腿伸出、前腿收回、后腿收回的单程时间
 #define MANUAL_LIFT_ERROR_MM       3.0f
 #define MANUAL_PUSH_TOL_MM         1.0f          // 第2步已到位后手推保持就绪的容差
+#define MANUAL_PUSH_JOINT_TOL_RAD  0.05235988f   // 第2步承重、手推及切换到第4步时 J60 允许偏差 ±3°
 #define MANUAL_JOINT_RAD_S         0.75f         // J60 前摆
 #define MANUAL_JOINT_LEAD_MS       150U          // 前摆先于前腿收回，0 表示同步
 #define MANUAL_POSE_TIMEOUT_MS     8000U         // 非升降步骤
@@ -66,7 +78,7 @@
 
 /* J60 传动比 1:1，初始行驶姿态为机械零位。编码器偏移按左、右排列。
  * 从行驶姿态到竖直支撑，左负转，右顺时针正转。 */
-#define LEG_J60_ID_BASE            3U            // CAN3 左前 ID3，右前 ID4
+#define LEG_J60_ID_BASE            3U            // CAN2 左前 ID3，右前 ID4
 #define J60_ZERO_RAD               { -0.182533264f, -0.047416687f }
 #define J60_LOCK_STILL_RAD_S       0.1f          // 两侧连续静止后才锁存
 #define J60_LOCK_ERROR_RAD         0.08f         // 偏离锁定点过大时退出
@@ -80,7 +92,8 @@
 #define STEP_FLAT_RAD              { -STEP_AVOID_RAD, STEP_AVOID_RAD }
 #define STEP_JOINT_TOL_RAD         0.05f         // 关节到位容差（rad）
 #define STEP_JOINT_RATE_RAD_S      1.5f          // 关节目标变化率（rad/s）
-#define J60_BOOT_SYNC_MS           3000U         // 上电等待 CAN3 同步
+#define J60_BOOT_DELAY_MS          2000U         // 上电或复位后，首次使能前等待 J60 初始化
+#define J60_BOOT_SYNC_MS           3000U         // 等待结束后允许 CAN2 同步的时间
 #define J60_BOOT_REPLY_MS          500U          // 使能应答、首帧反馈各自超时
 #define STEP_JOINT_PERIOD_MS       4U            // 关节发帧周期（ms）
 #define STEP_MOTOR_TIMEOUT_MS      20U           // 电机反馈超时（ms）

@@ -278,17 +278,17 @@
         <Ww>
           <count>25</count>
           <WinNumber>1</WinNumber>
-          <ItemText>can_diag[2]</ItemText>
+          <ItemText>can_diag[1]</ItemText>
         </Ww>
         <Ww>
           <count>26</count>
           <WinNumber>1</WinNumber>
-          <ItemText>(*(unsigned int *)0x58020C10 &gt;&gt; 12) &amp; 1</ItemText>
+          <ItemText>can_diag[1].j60_enable</ItemText>
         </Ww>
         <Ww>
           <count>27</count>
           <WinNumber>1</WinNumber>
-          <ItemText>(*(unsigned int *)0x4000D4C4) &amp; 0x3F</ItemText>
+          <ItemText>can_diag[1].j60_position</ItemText>
         </Ww>
         <Ww>
           <count>28</count>
@@ -303,27 +303,72 @@
         <Ww>
           <count>30</count>
           <WinNumber>1</WinNumber>
-          <ItemText>can3_fault</ItemText>
+          <ItemText>can2_fault</ItemText>
         </Ww>
         <Ww>
           <count>31</count>
           <WinNumber>1</WinNumber>
-          <ItemText>can_diag[2].activity</ItemText>
+          <ItemText>can_diag[1].activity</ItemText>
         </Ww>
         <Ww>
           <count>32</count>
           <WinNumber>1</WinNumber>
-          <ItemText>can_diag[2].tx_free</ItemText>
+          <ItemText>can_diag[1].tx_free</ItemText>
         </Ww>
         <Ww>
           <count>33</count>
           <WinNumber>1</WinNumber>
-          <ItemText>can_diag[2].rx</ItemText>
+          <ItemText>can_diag[1].rx</ItemText>
         </Ww>
         <Ww>
           <count>34</count>
           <WinNumber>1</WinNumber>
           <ItemText>j60_disable_ack</ItemText>
+        </Ww>
+        <Ww>
+          <count>35</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>j60_tx_failed</ItemText>
+        </Ww>
+        <Ww>
+          <count>36</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>s_j60[0].feedback.update_cnt</ItemText>
+        </Ww>
+        <Ww>
+          <count>37</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>s_j60[1].feedback.update_cnt</ItemText>
+        </Ww>
+        <Ww>
+          <count>38</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>s_j60[0].feedback.age_s</ItemText>
+        </Ww>
+        <Ww>
+          <count>39</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>s_j60[1].feedback.age_s</ItemText>
+        </Ww>
+        <Ww>
+          <count>40</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>j60_boot_failed_at</ItemText>
+        </Ww>
+        <Ww>
+          <count>41</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>j60_fault</ItemText>
+        </Ww>
+        <Ww>
+          <count>42</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>j60_disable_ack</ItemText>
+        </Ww>
+        <Ww>
+          <count>43</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>manual_reject</ItemText>
         </Ww>
       </WatchWindow1>
       <Tracepoint>
@@ -331,8 +376,8 @@
       </Tracepoint>
       <DebugFlag>
         <trace>0</trace>
-        <periodic>0</periodic>
-        <aLwin>0</aLwin>
+        <periodic>1</periodic>
+        <aLwin>1</aLwin>
         <aCover>0</aCover>
         <aSer1>0</aSer1>
         <aSer2>0</aSer2>

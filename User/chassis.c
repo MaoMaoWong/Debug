@@ -128,6 +128,17 @@ uint8_t ChassisIsOnline(void)
     return (uint8_t)(ChassisGetOfflineIndex() == CHASSIS_MOTOR_NUM);
 }
 
+uint8_t ChassisStopped(void)
+{
+    if (!ChassisIsOnline()) return 0U;
+    float limit = WheelRpm(TEST_STOP_MM_S, CHASSIS_WHEEL_RADIUS_MM) * CHASSIS_GEARRATIO;
+    for (uint8_t i = 0; i < CHASSIS_MOTOR_NUM; ++i){
+        float speed = M3508Group[CHASSIS_CAN_INDEX].Motor[i].Feedback.SpeedRaw;
+        if (speed > limit || speed < -limit) return 0U;
+    }
+    return 1U;
+}
+
 uint8_t ChassisGetOfflineIndex(void)
 {
     uint8_t i;

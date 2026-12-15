@@ -26,12 +26,13 @@ uint8_t LegJ60EnableState(void);
 uint8_t LegJ60Still(void);
 uint8_t LegPollJ60Calibration(float dt_s, uint8_t hold, uint8_t capture);
 void LegDisableJoints(void);
+void LegCaptureJ60Fault(void);
 
 // 周期 1 ms
 void LegUpdate(float dt_s);
 void LegSupportUpdate(float dt_s);
 
-/* CAN1 仅传入后轮反馈，CAN2 升降，CAN3 关节 */
+/* CAN1 仅传入后轮反馈，CAN2 升降，CAN2 关节 */
 void LegParseTravelFeedback(uint32_t id, const uint8_t *data);
 void LegParseLiftFeedback(uint32_t id, const uint8_t *data, uint8_t len);
 void LegParseJ60Feedback(uint32_t id, const uint8_t *data, uint8_t len);
@@ -55,6 +56,7 @@ void LegStopTravel(void);
 void LegCoastTravel(void); // 零电流随动
 
 uint8_t LegIsTravelOnline(void);
+uint8_t LegTravelStopped(void);
 
 // 首个离线设备，0~3 升降，4~5 J60，6~7 后轮，0xFF 全在线
 uint8_t LegGetOfflineCode(void);

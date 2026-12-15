@@ -30,6 +30,7 @@ void ChassisParseFeedback(uint32_t std_id, const uint8_t *rx_data);
 float ChassisGetSpeed(void);
 
 uint8_t ChassisIsOnline(void);
+uint8_t ChassisStopped(void);
 
 // 全部在线返回 CHASSIS_MOTOR_NUM
 uint8_t ChassisGetOfflineIndex(void);

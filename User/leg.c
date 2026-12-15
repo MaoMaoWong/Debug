@@ -1,8 +1,9 @@
-/* CAN1 后轮 M2006 ID5/6，CAN2 升降 M3508 ID1~4，CAN3 J60 ID3/4。 */
+/* CAN1 后轮 M2006 ID5/6，CAN2 升降 M3508 ID1~4，CAN2 J60 ID3/4。 */
 #include "leg.h"
 
 #include "main.h"
 #include "motion_units.h"
+#include "motion_bus.h"
 #include "fdcan.h"
 #include "m3508_driver.h"
 #include "m2006_driver.h"
@@ -16,7 +17,7 @@
 #define LEG_TRAVEL_CAN_HANDLE   hfdcan1     // M2006 挂 CAN1
 #define LEG_TRAVEL_ID_BASE      5U          // M2006 CAN ID 从 5 开始
 
-#define LEG_J60_CAN_HANDLE      hfdcan3     // J60 挂 CAN3
+#define LEG_J60_CAN_HANDLE      hfdcan2     // J60 挂 CAN2
 
 static const int8_t s_lift_dir[LEG_LIFT_NUM] = LEG_LIFT_DIRS;
 static const int8_t s_travel_dir[LEG_TRAVEL_NUM] = LEG_TRAVEL_DIRS;
@@ -68,6 +69,23 @@ static PID_Loop_Parameter_Typedef s_travel_pid[2] =
 J60Motor_TypeDef s_j60[LEG_FRONT_JOINT_NUM];
 static const float s_joint_zero[LEG_FRONT_JOINT_NUM] = J60_ZERO_RAD;
 volatile uint32_t j60_tx_queued, j60_tx_failed;
+// 在失能清除 ack 前锁存，索引 0 左、1 右。age_ms 为距最近一次解析位置帧的时间。
+volatile struct {
+    uint32_t age_ms[LEG_FRONT_JOINT_NUM], tx_failed;
+    uint8_t ack[LEG_FRONT_JOINT_NUM], enabled[LEG_FRONT_JOINT_NUM];
+} j60_fault;
+
+void LegCaptureJ60Fault(void)
+{
+    uint32_t now = HAL_GetTick();
+    j60_fault.tx_failed = j60_tx_failed;
+    for (uint8_t i = 0; i < LEG_FRONT_JOINT_NUM; i++){
+        const J60Feedback_TypeDef *fb = &s_j60[i].feedback;
+        j60_fault.age_ms[i] = fb->update_cnt ? now - s_joint_ms[i] : UINT32_MAX;
+        j60_fault.ack[i] = fb->ack;
+        j60_fault.enabled[i] = fb->enable_result;
+    }
+}
 volatile uint8_t j60_disable_ack; // bit0 左、bit1 右，3 表示双方已确认失能
 
 static void LegJ60CanSend(void *user, uint16_t standard_id, const uint8_t *data, uint8_t length)
@@ -85,6 +103,7 @@ static void LegJ60CanSend(void *user, uint16_t standard_id, const uint8_t *data,
     header.DataLength = length == 0U ? FDCAN_DLC_BYTES_0 : FDCAN_DLC_BYTES_8;
     if ((length == 0U || length == 8U) &&
         HAL_FDCAN_AddMessageToTxFifoQ(user, &header, (uint8_t *)data) == HAL_OK){
+        MotionBusTrackJ60();
         j60_tx_queued++;
     }else{
         j60_tx_failed++;
@@ -147,6 +166,21 @@ uint8_t LegJ60Still(void)
 }
 
 // hold 首次从 0 切到 1 时，直接锁存两侧原始编码器角，不使用机械零位或支撑角。
+// 库只用 dt 累加反馈年龄。已有位置帧时从接收时间重算，避免重复计入收帧前的时间。
+static void UpdateJoint(uint8_t i, float dt_s)
+{
+    J60Motor_TypeDef *m = &s_j60[i];
+    if (!m->feedback.update_cnt){
+        J60MotorUpdate(m, dt_s);
+        return;
+    }
+    uint32_t age_ms = HAL_GetTick() - s_joint_ms[i];
+    m->feedback.age_s = 0.0f;
+    // 同一毫秒内库也必须收到正 dt 才会发帧，发完恢复真实年龄。
+    J60MotorUpdate(m, age_ms ? (float)age_ms / 1000.0f : 0.001f);
+    if (!age_ms) m->feedback.age_s = 0.0f;
+}
+
 uint8_t LegPollJ60Calibration(float dt_s, uint8_t hold, uint8_t capture)
 {
     uint32_t failed = j60_tx_failed;
@@ -163,7 +197,7 @@ uint8_t LegPollJ60Calibration(float dt_s, uint8_t hold, uint8_t capture)
         }
     }
     for (uint8_t i = 0U; i < LEG_FRONT_JOINT_NUM; i++){
-        J60MotorUpdate(&s_j60[i], dt_s);
+        UpdateJoint(i, dt_s);
         if (j60_tx_failed != failed || (hold && !s_j60[i].feedback.ack)){
             return 0U;
         }
@@ -193,11 +227,11 @@ void LegSupportUpdate(float dt_s)
     uint8_t i;
     M3508GroupUpdate(&M3508Group[LEG_LIFT_CAN_INDEX]);
 
-    // 降低关节发帧频率，减轻 CAN3 负载
+    // 降低关节发帧频率，减轻 CAN2 负载
     s_joint_dt += dt_s;
     if (s_joint_dt >= STEP_JOINT_PERIOD_MS * 0.001f){
         for (i = 0U; i < LEG_FRONT_JOINT_NUM; i++){
-            J60MotorUpdate(&s_j60[i], s_joint_dt);
+            UpdateJoint(i, s_joint_dt);
         }
         s_joint_dt = 0.0f;
     }
@@ -364,6 +398,16 @@ static uint8_t LegTravelOfflineIndex(void)
     }
 
     return LEG_TRAVEL_NUM;
+}
+
+uint8_t LegTravelStopped(void)
+{
+    if (!LegIsTravelOnline()) return 0U;
+    float limit_rpm = WheelRpm(TEST_STOP_MM_S, LEG_TRAVEL_WHEEL_RADIUS_MM);
+    for (uint8_t i = 0; i < LEG_TRAVEL_NUM; ++i){
+        if (fabsf(M2006Motor[LEG_TRAVEL_ID_BASE + i].Feedback.Speed) > limit_rpm) return 0U;
+    }
+    return 1U;
 }
 
 uint8_t LegIsTravelOnline(void)
