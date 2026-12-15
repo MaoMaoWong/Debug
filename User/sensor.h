@@ -1,4 +1,4 @@
-/* PGT1 至 PGT4 沿车身从前向后排列，索引 0 至 3。 */
+/* sensor_gate 和接口索引按 PGT1 至 PGT4 编号，车身顺序见 SENSOR_GATE_FRONT_TO_REAR。 */
 #ifndef __SENSOR_H__
 #define __SENSOR_H__
 

@@ -2,6 +2,7 @@
 #include "chassis.h"
 
 #include "main.h"
+#include "motion_units.h"
 #include "fdcan.h"
 #include "fdcan_common.h"
 #include "m3508_driver.h"
@@ -65,10 +66,11 @@ void ChassisSetSpeed(float speed_rpm)
 {
     uint8_t i;
 
-    if (speed_rpm > CHASSIS_MAX_SPEED_RPM){
-        speed_rpm = CHASSIS_MAX_SPEED_RPM;
-    }else if (speed_rpm < -CHASSIS_MAX_SPEED_RPM){
-        speed_rpm = -CHASSIS_MAX_SPEED_RPM;
+    const float max_rpm = (WheelRpm(CHASSIS_MAX_SPEED_MM_S, CHASSIS_WHEEL_RADIUS_MM) * CHASSIS_GEARRATIO);
+    if (speed_rpm > max_rpm){
+        speed_rpm = max_rpm;
+    }else if (speed_rpm < -max_rpm){
+        speed_rpm = -max_rpm;
     }
 
     s_speed_rpm = speed_rpm;

@@ -21,21 +21,27 @@ extern "C"
 #define LEG_RIGHT_REAR      3U
 
 void LegInit(void);
-void LegEnableJoints(void);
+uint8_t LegEnableJoints(void);
+uint8_t LegJ60EnableState(void);
+uint8_t LegJ60Still(void);
+uint8_t LegPollJ60Calibration(float dt_s, uint8_t hold, uint8_t capture);
+void LegDisableJoints(void);
 
 // 周期 1 ms
 void LegUpdate(float dt_s);
+void LegSupportUpdate(float dt_s);
 
-/* CAN1 仅传入后轮反馈，CAN2 仅传入升降与关节反馈 */
+/* CAN1 仅传入后轮反馈，CAN2 升降，CAN3 关节 */
 void LegParseTravelFeedback(uint32_t id, const uint8_t *data);
-void LegParseFeedback(uint32_t id, const uint8_t *data, uint8_t len);
+void LegParseLiftFeedback(uint32_t id, const uint8_t *data, uint8_t len);
+void LegParseJ60Feedback(uint32_t id, const uint8_t *data, uint8_t len);
 
-// 升降目标与反馈均为输出轴弧度（rad）
-void LegSetLiftTarget(uint8_t leg, float output_rad);
-float LegGetLiftAngle(uint8_t leg);
+// 升降目标与反馈均为齿条位移（mm）
+void LegSetLiftMm(uint8_t leg, float lift_mm);
+float LegGetLiftMm(uint8_t leg);
 void LegHold(void);
 
-// 位置 ±40 rad，前馈力矩 N·m
+// 相对机械零位的角度 rad，前馈力矩 N·m
 void LegSetFrontJoint(uint8_t leg, float position_rad, float torque_ff);
 
 float LegGetFrontJointAngle(uint8_t leg);

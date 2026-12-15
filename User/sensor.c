@@ -2,7 +2,7 @@
 #include "sensor.h"
 #include <string.h>
 
-/* EL3H7 输出有硬件下拉，遮挡为低电平，GPIO 无需上下拉。 */
+/* EL3H7 输出有硬件下拉，GPIO 无需上下拉。遮挡极性由 SENSOR_GATE_ACTIVE_LEVEL 设置。 */
 static const PhotoGate_Pin_TypeDef s_gate_pin[SENSOR_GATE_NUM] =
 {
     { PE4_PGT1_GPIO_Port,  PE4_PGT1_Pin,  1U },

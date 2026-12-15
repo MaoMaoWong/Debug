@@ -1,12 +1,13 @@
-/* CAN1 后轮 M2006 ID5/6，CAN2 升降 M3508 ID1~4、J60 ID1/2。 */
+/* CAN1 后轮 M2006 ID5/6，CAN2 升降 M3508 ID1~4，CAN3 J60 ID3/4。 */
 #include "leg.h"
 
 #include "main.h"
+#include "motion_units.h"
 #include "fdcan.h"
-#include "fdcan_common.h"
 #include "m3508_driver.h"
 #include "m2006_driver.h"
 #include "j60_driver.h"
+#include <math.h>
 
 #define LEG_LIFT_CAN_INDEX      1U          // 使用 M3508Group[1]
 #define LEG_LIFT_CTRL_ID        CtrlID1TO4  // 升降 3508 控制帧 0x200
@@ -15,8 +16,7 @@
 #define LEG_TRAVEL_CAN_HANDLE   hfdcan1     // M2006 挂 CAN1
 #define LEG_TRAVEL_ID_BASE      5U          // M2006 CAN ID 从 5 开始
 
-#define LEG_J60_CAN_HANDLE      hfdcan2     // J60 挂 CAN2
-#define LEG_J60_ID_BASE         1U          // J60 CAN ID 从 1 开始
+#define LEG_J60_CAN_HANDLE      hfdcan3     // J60 挂 CAN3
 
 static const int8_t s_lift_dir[LEG_LIFT_NUM] = LEG_LIFT_DIRS;
 static const int8_t s_travel_dir[LEG_TRAVEL_NUM] = LEG_TRAVEL_DIRS;
@@ -32,20 +32,20 @@ static M3508CtrlTypeTypedef s_lift_type[4] =
 static PID_Loop_Parameter_Typedef s_lift_cascade[4][2] =
 {
     {
-        { .Kp = 1200.0f, .Ki = 1.0f, .Kd = 1200.0f, .MaxOut = 7000.0f, .MaxIOut = 500.0f, .IntegralThreshold = 0.6f },
-        { .Kp = 15.0f, .Ki = 0.15f, .Kd = 45.0f, .MaxOut = 16384.0f, .MaxIOut = 4000.0f, .IntegralThreshold = 800.0f }
+        { .Kp = 800.0f, .Ki = 0.1f, .Kd = 500.0f, .MaxOut = 7000.0f, .MaxIOut = 500.0f, .IntegralThreshold = 0.6f },
+        { .Kp = 8.0f, .Ki = 0.15f, .Kd = 10.0f, .MaxOut = 16384.0f, .MaxIOut = 4000.0f, .IntegralThreshold = 800.0f }
     },
     {
-        { .Kp = 1200.0f, .Ki = 1.0f, .Kd = 1200.0f, .MaxOut = 7000.0f, .MaxIOut = 500.0f, .IntegralThreshold = 0.6f },
-        { .Kp = 15.0f, .Ki = 0.15f, .Kd = 45.0f, .MaxOut = 16384.0f, .MaxIOut = 4000.0f, .IntegralThreshold = 800.0f }
+        { .Kp = 800.0f, .Ki = 0.1f, .Kd = 500.0f, .MaxOut = 7000.0f, .MaxIOut = 500.0f, .IntegralThreshold = 0.6f },
+        { .Kp = 8.0f, .Ki = 0.15f, .Kd = 10.0f, .MaxOut = 16384.0f, .MaxIOut = 4000.0f, .IntegralThreshold = 800.0f }
     },
     {
-        { .Kp = 1200.0f, .Ki = 1.0f, .Kd = 1200.0f, .MaxOut = 7000.0f, .MaxIOut = 500.0f, .IntegralThreshold = 0.6f },
-        { .Kp = 15.0f, .Ki = 0.15f, .Kd = 45.0f, .MaxOut = 16384.0f, .MaxIOut = 4000.0f, .IntegralThreshold = 800.0f }
+        { .Kp = 800.0f, .Ki = 0.1f, .Kd = 500.0f, .MaxOut = 7000.0f, .MaxIOut = 500.0f, .IntegralThreshold = 0.6f },
+        { .Kp = 8.0f, .Ki = 0.15f, .Kd = 10.0f, .MaxOut = 16384.0f, .MaxIOut = 4000.0f, .IntegralThreshold = 800.0f }
     },
     {
-        { .Kp = 1200.0f, .Ki = 1.0f, .Kd = 1200.0f, .MaxOut = 7000.0f, .MaxIOut = 500.0f, .IntegralThreshold = 0.6f },
-        { .Kp = 15.0f, .Ki = 0.15f, .Kd = 45.0f, .MaxOut = 16384.0f, .MaxIOut = 4000.0f, .IntegralThreshold = 800.0f }
+        { .Kp = 800.0f, .Ki = 0.1f, .Kd = 500.0f, .MaxOut = 7000.0f, .MaxIOut = 500.0f, .IntegralThreshold = 0.6f },
+        { .Kp = 8.0f, .Ki = 0.15f, .Kd = 10.0f, .MaxOut = 16384.0f, .MaxIOut = 4000.0f, .IntegralThreshold = 800.0f }
     }
 };
 
@@ -64,23 +64,31 @@ static PID_Loop_Parameter_Typedef s_travel_pid[2] =
     { .Kp = 100.0f, .Ki = 0.15f, .Kd = 0.0f, .MaxOut = 9000.0f, .MaxIOut = 4000.0f, .IntegralThreshold = 10.0f }
 };
 
-static J60Motor_TypeDef s_j60[LEG_FRONT_JOINT_NUM];
+// 保留全局符号，便于 Keil Watch 在任意任务中查看两侧关节反馈。
+J60Motor_TypeDef s_j60[LEG_FRONT_JOINT_NUM];
+static const float s_joint_zero[LEG_FRONT_JOINT_NUM] = J60_ZERO_RAD;
+volatile uint32_t j60_tx_queued, j60_tx_failed;
+volatile uint8_t j60_disable_ack; // bit0 左、bit1 右，3 表示双方已确认失能
 
 static void LegJ60CanSend(void *user, uint16_t standard_id, const uint8_t *data, uint8_t length)
 {
-    FDCAN_SendMessageTypedef message = {0};
+    FDCAN_TxHeaderTypeDef header = {0};
 
     if (user == NULL){
         return;
     }
 
-    message.FDCAN_Handle = (FDCAN_HandleTypeDef *)user;
-    message.MessageIDType = FDCAN_STANDARD_ID;
-    message.MessageID = standard_id;
-    message.Data = (uint8_t *)data;
-    message.DataLength = length;
-
-    FDCANSendMessage(message);
+    header.IdType = FDCAN_STANDARD_ID;
+    header.Identifier = standard_id;
+    header.TxFrameType = FDCAN_DATA_FRAME;
+    header.FDFormat = FDCAN_CLASSIC_CAN;
+    header.DataLength = length == 0U ? FDCAN_DLC_BYTES_0 : FDCAN_DLC_BYTES_8;
+    if ((length == 0U || length == 8U) &&
+        HAL_FDCAN_AddMessageToTxFifoQ(user, &header, (uint8_t *)data) == HAL_OK){
+        j60_tx_queued++;
+    }else{
+        j60_tx_failed++;
+    }
 }
 
 void LegInit(void)
@@ -101,9 +109,11 @@ void LegInit(void)
     }
 }
 
-void LegEnableJoints(void)
+uint8_t LegEnableJoints(void)
 {
     uint8_t i;
+    uint32_t failed = j60_tx_failed;
+    j60_disable_ack = 0U;
 
     for (i = 0U; i < LEG_FRONT_JOINT_NUM; i++){
         if (LegIsFrontJointOnline(i)){
@@ -111,16 +121,79 @@ void LegEnableJoints(void)
         }
         J60MotorInit(&s_j60[i], (uint8_t)(LEG_J60_ID_BASE + i), LegJ60CanSend, &LEG_J60_CAN_HANDLE);
     }
+    return failed == j60_tx_failed;
+}
+
+// 0 等待，1 双侧使能成功，2 任一侧拒绝。
+uint8_t LegJ60EnableState(void)
+{
+    uint8_t ready = 1U;
+    for (uint8_t i = 0U; i < LEG_FRONT_JOINT_NUM; i++){
+        uint8_t result = s_j60[i].feedback.enable_result;
+        if (result == 2U) return 2U;
+        if (result != 1U) ready = 0U;
+    }
+    return ready;
+}
+
+uint8_t LegJ60Still(void)
+{
+    for (uint8_t i = 0U; i < LEG_FRONT_JOINT_NUM; i++){
+        if (!LegIsFrontJointOnline(i) || fabsf(s_j60[i].feedback.velocity) > J60_LOCK_STILL_RAD_S){
+            return 0U;
+        }
+    }
+    return 1U;
+}
+
+// hold 首次从 0 切到 1 时，直接锁存两侧原始编码器角，不使用机械零位或支撑角。
+uint8_t LegPollJ60Calibration(float dt_s, uint8_t hold, uint8_t capture)
+{
+    uint32_t failed = j60_tx_failed;
+    for (uint8_t i = 0U; i < LEG_FRONT_JOINT_NUM; i++){
+        J60Motor_TypeDef *m = &s_j60[i];
+        if (!hold){
+            J60MotorSetTorqueTarget(m, 0.0f);
+        }else if (!LegIsFrontJointOnline(i)){
+            return 0U;
+        }else if (capture){
+            J60MotorSetForcePosition(m, m->feedback.position, 0.0f);
+        }else if (fabsf(m->control.target - m->feedback.position) > J60_LOCK_ERROR_RAD){
+            return 0U;
+        }
+    }
+    for (uint8_t i = 0U; i < LEG_FRONT_JOINT_NUM; i++){
+        J60MotorUpdate(&s_j60[i], dt_s);
+        if (j60_tx_failed != failed || (hold && !s_j60[i].feedback.ack)){
+            return 0U;
+        }
+    }
+    return 1U;
+}
+
+void LegDisableJoints(void)
+{
+    j60_disable_ack = 0U;
+    for (uint8_t i = 0U; i < LEG_FRONT_JOINT_NUM; i++){
+        // J60 手册 5.1，失能命令 1，DLC 0。
+        LegJ60CanSend(&LEG_J60_CAN_HANDLE, (1U << 5) | s_j60[i].id, NULL, 0U);
+        s_j60[i].feedback.enable_result = 0U;
+        s_j60[i].feedback.ack = 0U;
+    }
 }
 
 void LegUpdate(float dt_s)
 {
-    uint8_t i;
-
-    M3508GroupUpdate(&M3508Group[LEG_LIFT_CAN_INDEX]);
+    LegSupportUpdate(dt_s);
     M2006Update();
+}
 
-    // 降低关节发帧频率，减轻 CAN2 负载
+void LegSupportUpdate(float dt_s)
+{
+    uint8_t i;
+    M3508GroupUpdate(&M3508Group[LEG_LIFT_CAN_INDEX]);
+
+    // 降低关节发帧频率，减轻 CAN3 负载
     s_joint_dt += dt_s;
     if (s_joint_dt >= STEP_JOINT_PERIOD_MS * 0.001f){
         for (i = 0U; i < LEG_FRONT_JOINT_NUM; i++){
@@ -137,16 +210,24 @@ void LegParseTravelFeedback(uint32_t id, const uint8_t *data)
     }
 }
 
-void LegParseFeedback(uint32_t id, const uint8_t *data, uint8_t len)
+void LegParseLiftFeedback(uint32_t id, const uint8_t *data, uint8_t len)
+{
+    if (data && id >= 0x201U && id <= 0x204U && len == 8U){
+        M3508GroupParseFeedback(&M3508Group[LEG_LIFT_CAN_INDEX], id, (uint8_t *)data);
+    }
+}
+
+void LegParseJ60Feedback(uint32_t id, const uint8_t *data, uint8_t len)
 {
     uint8_t i;
     uint32_t command = id >> 5;
-
-    if (data == NULL){
-        return;
-    }
-    if (id >= 0x201U && id <= 0x204U && len == 8U){
-        M3508GroupParseFeedback(&M3508Group[LEG_LIFT_CAN_INDEX], id, (uint8_t *)data);
+    if (!data) return;
+    if (command == 1U && len == 1U && data[0] == 0U){
+        for (i = 0U; i < LEG_FRONT_JOINT_NUM; i++){
+            if ((id & 0x1FU) == 0x10U + s_j60[i].id){
+                j60_disable_ack |= (uint8_t)(1U << i);
+            }
+        }
         return;
     }
     // J60 命令 2 为使能响应，4 为位置反馈
@@ -160,22 +241,22 @@ void LegParseFeedback(uint32_t id, const uint8_t *data, uint8_t len)
     }
 }
 
-void LegSetLiftTarget(uint8_t leg, float output_rad)
+void LegSetLiftMm(uint8_t leg, float lift_mm)
 {
     if (leg >= LEG_LIFT_NUM){
         return;
     }
-    if (output_rad > LEG_LIFT_MAX_RAD){
-        output_rad = LEG_LIFT_MAX_RAD;
-    }else if (output_rad < LEG_LIFT_MIN_RAD){
-        output_rad = LEG_LIFT_MIN_RAD;
+    if (lift_mm > LEG_LIFT_MAX_MM){
+        lift_mm = LEG_LIFT_MAX_MM;
+    }else if (lift_mm < LEG_LIFT_MIN_MM){
+        lift_mm = LEG_LIFT_MIN_MM;
     }
 
     M3508GroupSetPositionTarget(&M3508Group[LEG_LIFT_CAN_INDEX], (uint8_t)(LEG_LIFT_ID_BASE + leg),
-                                s_lift_dir[leg] * output_rad * LEG_GEARRATIO);
+                                s_lift_dir[leg] * lift_mm * LEG_GEARRATIO / LEG_LIFT_PITCH_RADIUS_MM);
 }
 
-float LegGetLiftAngle(uint8_t leg)
+float LegGetLiftMm(uint8_t leg)
 {
     float motor_rad;
 
@@ -184,7 +265,7 @@ float LegGetLiftAngle(uint8_t leg)
     }
 
     motor_rad = M3508Group[LEG_LIFT_CAN_INDEX].Motor[leg].Feedback.Angle;
-    return s_lift_dir[leg] * motor_rad / LEG_GEARRATIO;
+    return s_lift_dir[leg] * motor_rad / LEG_GEARRATIO * LEG_LIFT_PITCH_RADIUS_MM;
 }
 
 // 锁存一次，防止保持目标漂移
@@ -209,7 +290,7 @@ void LegSetFrontJoint(uint8_t leg, float position_rad, float torque_ff)
         return;
     }
 
-    J60MotorSetForcePosition(&s_j60[leg], position_rad, torque_ff);
+    J60MotorSetForcePosition(&s_j60[leg], position_rad + s_joint_zero[leg], torque_ff);
 }
 
 float LegGetFrontJointAngle(uint8_t leg)
@@ -218,7 +299,7 @@ float LegGetFrontJointAngle(uint8_t leg)
         return 0.0f;
     }
 
-    return s_j60[leg].feedback.position;
+    return s_j60[leg].feedback.position - s_joint_zero[leg];
 }
 
 uint8_t LegIsFrontJointOnline(uint8_t leg)
@@ -236,10 +317,11 @@ void LegSetTravelSpeed(float output_rpm)
 {
     uint8_t i;
 
-    if (output_rpm > LEG_TRAVEL_MAX_RPM){
-        output_rpm = LEG_TRAVEL_MAX_RPM;
-    }else if (output_rpm < -LEG_TRAVEL_MAX_RPM){
-        output_rpm = -LEG_TRAVEL_MAX_RPM;
+    const float max_rpm = WheelRpm(LEG_TRAVEL_MAX_MM_S, LEG_TRAVEL_WHEEL_RADIUS_MM);
+    if (output_rpm > max_rpm){
+        output_rpm = max_rpm;
+    }else if (output_rpm < -max_rpm){
+        output_rpm = -max_rpm;
     }
 
     for (i = 0U; i < LEG_TRAVEL_NUM; i++){

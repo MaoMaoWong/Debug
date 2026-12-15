@@ -1,53 +1,87 @@
 #ifndef MOTION_CONFIG_H
 #define MOTION_CONFIG_H
 
-#define MOTION_AUTO_START          0U // 0 等待 MotionStart()，1 上电就绪后自动运行一次
+#define MOTION_AUTO_START          0U // 0 上电 J60 零力矩握手，等待手动指令；1 原整车自动流程
 #define MOTION_START_TIMEOUT_MS    3000U // 启动就绪超时（ms）
 #if MOTION_AUTO_START != 0U && MOTION_AUTO_START != 1U
 #error MOTION_AUTO_START must be 0 or 1
 #endif
 
 /* 安装方向，1 正向，-1 反向 */
-#define CHASSIS_DIRS               { 1, 1 }      // 底盘方向，左、右
-#define LEG_LIFT_DIRS              { 1, 1, 1, 1 } // 升降方向，左前、右前、左后、右后
-#define LEG_TRAVEL_DIRS            { 1, 1 }      // 后轮方向，左、右
-#define CHASSIS_GEARRATIO          (3591.0f / 187.0f) // 底盘减速比
-#define LEG_GEARRATIO              (3591.0f / 187.0f) // 升降减速比
-#define CHASSIS_MAX_SPEED_RPM      6000.0f       // 底盘电机轴转速上限（rpm）
-#define LEG_TRAVEL_MAX_RPM         200.0f        // 后轮输出轴转速上限（rpm）
-#define LEG_LIFT_MIN_RAD           (-0.174532925f) // 升降角度下限（rad）
-#define LEG_LIFT_MAX_RAD           3.4906585f     // 升降角度上限（rad）
+#define CHASSIS_DIRS               { -1, 1 }     // 前进时左轮 ID1 角度减小，右轮 ID2 角度增大
+#define LEG_LIFT_DIRS              { 1, -1, -1, 1 } // 伸出为正，左前（待复测）、右前、左后、右后
+#define LEG_TRAVEL_DIRS            { 1, -1 }     // 前进时左后轮 ID5 角度增大，右后轮 ID6 角度减小
+
+/* 长度 mm，线速度 mm/s。轮子按减速箱输出轴直连计算。 */
+#define CHASSIS_WHEEL_RADIUS_MM      103.0f      // 前轮 M3508
+#define LEG_TRAVEL_WHEEL_RADIUS_MM   40.0f       // 后轮 M2006
+#define CHASSIS_GEARRATIO          (3591.0f / 187.0f)
+#define LEG_GEARRATIO              (3591.0f / 187.0f)
+#define CHASSIS_MAX_SPEED_MM_S     1685.05f
+#define LEG_TRAVEL_MAX_MM_S        418.879f
 
 /* DT35 格式 3，正对台阶 */
 #define STEP_DT35_INDEX            0U            // CAN1 通道 0~3，对应 0x611~0x614
-#define STEP_DT35_OFFSET_M         0.0f          // 测距加性偏移（m）
+#define STEP_DT35_OFFSET_MM        0.0f          // 测距加性偏移
 #define STEP_DT35_TIMEOUT_MS       50U           // 测距超时（ms）
-#define STEP_DT35_MIN_M            0.05f         // 有效距离下限（m）
-#define STEP_DT35_MAX_M            6.0f          // 有效距离上限（m）
-#define STEP_DISTANCE_M            0.35f         // 停车距离（m）
-#define STEP_DISTANCE_TOL_M        0.02f         // 停车距离容差（m）
-#define STEP_SLOW_ZONE_M           0.15f         // 目标距离前的慢行区长度（m）
-#define SENSOR_GATE_ACTIVE_LEVEL   0U            // 遮挡电平，0 低、1 高
+#define STEP_DT35_MIN_MM           50.0f
+#define STEP_DT35_MAX_MM           6000.0f
+#define STEP_DISTANCE_MM           350.0f        // 停车距离
+#define STEP_DISTANCE_TOL_MM       20.0f         // 停车距离容差
+#define STEP_SLOW_ZONE_MM          150.0f        // 目标距离前的慢行区长度
+#define SENSOR_GATE_FRONT_TO_REAR  {2U, 0U, 3U, 1U} // 车头到车尾的 sensor_gate 下标
+#define SENSOR_GATE_ACTIVE_LEVEL   1U            // NPN 常开，遮挡时光耦输出高电平
 #define SENSOR_GATE_DEBOUNCE_S     0.005f        // 消抖时间（s）
 
-/* 行驶速度 */
-#define STEP_APPROACH_RPM          1500.0f       // 底盘接近速度（电机轴 rpm）
-#define STEP_CREEP_RPM             350.0f        // 底盘慢行速度（电机轴 rpm）
-#define STEP_CLIMB_RPM             1500.0f       // 底盘接管速度（电机轴 rpm）
-#define STEP_TRAVEL_RPM            40.0f         // 后轮推进速度（输出轴 rpm）
+/* 行驶速度（mm/s） */
+#define STEP_APPROACH_MM_S         421.263f      // 底盘接近
+#define STEP_CREEP_MM_S            98.295f       // 底盘慢行
+#define STEP_CLIMB_MM_S            421.263f      // 底盘接管
+#define STEP_TRAVEL_MM_S           83.776f       // 后轮推进
 
-/* 升降输出轴 */
-#define STEP_LIFT_RAD              2.61799388f    // 抬升目标（rad）
-#define STEP_TUCK_RAD              0.0f           // 收回目标（rad），上电位置为零
-#define STEP_LIFT_TOL_RAD          0.034906585f   // 收回容差（rad）
-#define STEP_FRONT_CLEAR_RAD       STEP_LIFT_TOL_RAD // 前腿避障允许的剩余角度（rad）
-#define STEP_LIFT_RATE_RAD_S       2.0943951f     // 升降目标变化率（rad/s）
+/* 手动调试只控制升降和关节，推进由人工完成。 */
+#define MANUAL_LIFT_DURATION_MS    3000U         // 四腿伸出、前腿收回、后腿收回的单程时间
+#define MANUAL_LIFT_ERROR_MM       3.0f
+#define MANUAL_PUSH_TOL_MM         1.0f          // 第2步已到位后手推保持就绪的容差
+#define MANUAL_JOINT_RAD_S         0.75f         // J60 前摆
+#define MANUAL_JOINT_LEAD_MS       150U          // 前摆先于前腿收回，0 表示同步
+#define MANUAL_POSE_TIMEOUT_MS     8000U         // 非升降步骤
+#define MANUAL_LIFT_TIMEOUT_MS     40000U        // 共用于伸出和收回
+#if MANUAL_LIFT_DURATION_MS == 0U || MANUAL_LIFT_DURATION_MS + MANUAL_JOINT_LEAD_MS >= MANUAL_LIFT_TIMEOUT_MS
+#error Invalid front retraction duration
+#endif
 
-/* J60 绝对角度 */
-#define STEP_VERTICAL_RAD          { -1.5707963f, -1.5707963f } // 左、右竖直角（rad）
-#define STEP_FLAT_RAD              { -0.1745329f, -0.1745329f } // 左、右避障角（rad）
+/* 齿轮直接驱动齿条，位移 = 分度圆半径 × 输出轴弧度。 */
+#define LEG_LIFT_PITCH_RADIUS_MM   36.0f
+#define STEP_HEIGHT_MM             300.0f        // 台阶高度
+#define STEP_LIFT_MM               310.0f        // 四腿从完全收回起的伸出量
+#define STEP_TUCK_MM               0.0f          // 完全收回上电
+#define MANUAL_LIFT_MM             STEP_LIFT_MM  // 手动使用完整行程
+#define MANUAL_LIFT_RATE_MM_S         ((MANUAL_LIFT_MM - STEP_TUCK_MM) * 1000.0f / MANUAL_LIFT_DURATION_MS)
+#define LEG_LIFT_MIN_MM            (-3.141593f)
+#define LEG_LIFT_MAX_MM            410.0f        // 软件上限，机械行程另有余量
+#define STEP_LIFT_TOL_MM           0.628319f
+#define STEP_FRONT_CLEAR_MM        STEP_LIFT_TOL_MM
+#define STEP_LIFT_RATE_MM_S        37.6991f
+
+/* J60 传动比 1:1，初始行驶姿态为机械零位。编码器偏移按左、右排列。
+ * 从行驶姿态到竖直支撑，左负转，右顺时针正转。 */
+#define LEG_J60_ID_BASE            3U            // CAN3 左前 ID3，右前 ID4
+#define J60_ZERO_RAD               { -0.182533264f, -0.047416687f }
+#define J60_LOCK_STILL_RAD_S       0.1f          // 两侧连续静止后才锁存
+#define J60_LOCK_ERROR_RAD         0.08f         // 偏离锁定点过大时退出
+#define J60_TEST_VERTICAL_MS       2667U         // 71.625° 平滑过渡，原 8 s 的三分之一
+#define J60_TEST_START_TOL_RAD     0.035f        // 两侧都应在机械零位附近（约 2°）
+#define J60_TEST_END_TOL_RAD       0.0174533f    // 直立到位容差（约 1°）
+#define STEP_VERTICAL_DEG          (90.0f - 18.375f) // 行驶零位到直立的相对转角
+#define STEP_VERTICAL_RAD          { -STEP_VERTICAL_DEG * 0.01745329252f, STEP_VERTICAL_DEG * 0.01745329252f }
+#define STEP_AVOID_EXTRA_DEG       80.0f        // 从竖直继续向车头旋转
+#define STEP_AVOID_RAD             ((STEP_VERTICAL_DEG + STEP_AVOID_EXTRA_DEG) * 0.01745329252f)
+#define STEP_FLAT_RAD              { -STEP_AVOID_RAD, STEP_AVOID_RAD }
 #define STEP_JOINT_TOL_RAD         0.05f         // 关节到位容差（rad）
 #define STEP_JOINT_RATE_RAD_S      1.5f          // 关节目标变化率（rad/s）
+#define J60_BOOT_SYNC_MS           3000U         // 上电等待 CAN3 同步
+#define J60_BOOT_REPLY_MS          500U          // 使能应答、首帧反馈各自超时
 #define STEP_JOINT_PERIOD_MS       4U            // 关节发帧周期（ms）
 #define STEP_MOTOR_TIMEOUT_MS      20U           // 电机反馈超时（ms）
 #define STEP_M3508_TEMP_LIMIT_C    95U           // M3508 过热阈值（℃）
@@ -55,7 +89,10 @@
 #define STEP_MAX_PERIOD_S          0.005f        // 控制周期上限（s）
 #define STEP_STABLE_MS             100U          // 到位保持时间（ms）
 #define STEP_APPROACH_TIMEOUT_MS   5000U         // 接近台阶超时（ms）
-#define STEP_VERTICAL_TIMEOUT_MS   3000U         // 前腿竖直超时（ms）
+#define STEP_VERTICAL_TIMEOUT_MS   10000U        // 前腿竖直超时（ms）
+#if J60_TEST_VERTICAL_MS == 0 || J60_TEST_VERTICAL_MS + STEP_STABLE_MS >= STEP_VERTICAL_TIMEOUT_MS
+#error Invalid J60 test duration
+#endif
 #define STEP_LIFT_TIMEOUT_MS       5000U         // 抬升等门1超时（ms）
 #define STEP_FRONT_TIMEOUT_MS      5000U         // 前腿避障等门2超时（ms）
 #define STEP_CLIMB_TIMEOUT_MS      5000U         // 底盘接管等门3超时（ms）
