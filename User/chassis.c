@@ -85,6 +85,26 @@ void ChassisSetOutputSpeed(float output_rpm)
     ChassisSetSpeed(output_rpm * CHASSIS_GEARRATIO);
 }
 
+// 2006 接管时只发 CAN1 底盘组零电流。当前周期不再调用 ChassisUpdate。
+uint8_t ChassisCoast(void)
+{
+    ChassisSetSpeed(0.0f);
+    for (uint8_t i = 0; i < CHASSIS_MOTOR_NUM; ++i){
+        M3508Typedef *m = &M3508Group[CHASSIS_CAN_INDEX].Motor[i];
+        PID_LoopTypedef *pid = &m->Control.Pid.Inner;
+        pid->Integral = pid->Error0 = pid->Error1 = 0.0f;
+        m->Control.CurrentOutput = 0;
+    }
+    FDCAN_TxHeaderTypeDef h = {0};
+    uint8_t zero[8] = {0};
+    h.Identifier = CHASSIS_CTRL_ID;
+    h.DataLength = FDCAN_DLC_BYTES_8;
+    h.IdType = FDCAN_STANDARD_ID;
+    h.TxFrameType = FDCAN_DATA_FRAME;
+    h.FDFormat = FDCAN_CLASSIC_CAN;
+    return HAL_FDCAN_AddMessageToTxFifoQ(&hfdcan1, &h, zero) == HAL_OK;
+}
+
 void ChassisSetMotorDir(uint8_t index, int8_t dir)
 {
     if (index >= CHASSIS_MOTOR_NUM){
@@ -130,8 +150,13 @@ uint8_t ChassisIsOnline(void)
 
 uint8_t ChassisStopped(void)
 {
+    return ChassisWithinSpeed(TEST_STOP_MM_S);
+}
+
+uint8_t ChassisWithinSpeed(float limit_mm_s)
+{
     if (!ChassisIsOnline()) return 0U;
-    float limit = WheelRpm(TEST_STOP_MM_S, CHASSIS_WHEEL_RADIUS_MM) * CHASSIS_GEARRATIO;
+    float limit = WheelRpm(limit_mm_s, CHASSIS_WHEEL_RADIUS_MM) * CHASSIS_GEARRATIO;
     for (uint8_t i = 0; i < CHASSIS_MOTOR_NUM; ++i){
         float speed = M3508Group[CHASSIS_CAN_INDEX].Motor[i].Feedback.SpeedRaw;
         if (speed > limit || speed < -limit) return 0U;

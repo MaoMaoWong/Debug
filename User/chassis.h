@@ -16,6 +16,7 @@ void ChassisSetSpeed(float speed_rpm);
 
 // 轮轴 rpm，内部换算减速比
 void ChassisSetOutputSpeed(float output_rpm);
+uint8_t ChassisCoast(void);
 
 // 反装侧设为 -1
 void ChassisSetMotorDir(uint8_t index, int8_t dir);
@@ -31,6 +32,7 @@ float ChassisGetSpeed(void);
 
 uint8_t ChassisIsOnline(void);
 uint8_t ChassisStopped(void);
+uint8_t ChassisWithinSpeed(float limit_mm_s);
 
 // 全部在线返回 CHASSIS_MOTOR_NUM
 uint8_t ChassisGetOfflineIndex(void);

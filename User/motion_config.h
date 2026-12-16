@@ -45,12 +45,30 @@
 #define TEST_LIFT_DRIVE_MM_S       100.0f
 #define TEST_LIFT_DRIVE_MAX_MS     200U
 #define TEST_CHASSIS_MM_S          400.0f        // sensor_gate[3] 触发时底盘 3508 接管
-#define TEST_CHASSIS_DELAY_MS      300U          // 后腿稳定收回后继续推进
+#define TEST_CHASSIS_DELAY_MS      600U          // 后腿稳定收回后继续推进
 #define TEST_CHASSIS_TIMEOUT_MS    5000U         // 底盘接管后等待后腿到位的上限
 #define TEST_GATE_CLEAR_TIMEOUT_MS 2000U         // 升到位后等待动作门稳定通光的上限
 #define TEST_DRIVE_TIMEOUT_MS      15000U        // 2006 推进至 sensor_gate[3] 的上限
 #define TEST_STOP_MM_S             5.0f          // 底盘两轮低于此速度后确认停车
 #define TEST_BRAKE_TIMEOUT_MS      2000U
+#define UP_STOP_MM_S               10.0f         // 仅上台阶结束时的停车判定
+#define UP_BRAKE_TIMEOUT_MS        3000U         // 已发停车指令后的确认上限
+
+/* 下台阶 0x0B，速度为倒车速率，方向在输出时取负。 */
+#define DOWN_DRIVE_MM_S            400.0f
+#define DOWN_J60_RETURN_RAD_S      3.60f         // 下台阶第二道门通光后，J60 回直角速度
+#define DOWN_J60_RETURN_LAG_RAD    0.24f         // 仅回直方向的跟随滞后，约 13.75°
+#define DOWN_J60_SETTLE_MS         100U          // 目标到达竖直后保留跟随容差的最长时间
+#define DOWN_FRONT_MM              MANUAL_LIFT_MM // 前后支撑等高
+#define DOWN_FRONT_MS              700U
+#define DOWN_REAR_MS               500U
+#define DOWN_OVERRUN_MS            200U          // 首门通光后继续倒车，再边走边降
+#define DOWN_SUPPORT_TIMEOUT_MS    2000U         // 额外停车等回直和四腿到位的上限
+#define DOWN_LAND_MS               700U
+#define DOWN_GATE_TIMEOUT_MS       5000U
+#if !DOWN_FRONT_MS || !DOWN_REAR_MS || !DOWN_LAND_MS
+#error Invalid descent duration
+#endif
 
 /* 分步与连贯测试共用的腿部轨迹。 */
 #define MANUAL_LIFT_DURATION_MS    700U          // 四腿伸出
@@ -91,6 +109,7 @@
 #define J60_LOCK_ERROR_RAD         0.08f         // 偏离锁定点过大时退出
 #define J60_TEST_VERTICAL_MS       1334U         // 71.625° 平滑过渡
 #define J60_TEST_START_TOL_RAD     0.035f        // 两侧都应在机械零位附近（约 2°）
+#define J60_RETRACT_TOL_RAD        0.08726646f   // Steps 7 and 9: +/-5 deg
 #define J60_TEST_END_TOL_RAD       0.0174533f    // 直立到位容差（约 1°）
 #define STEP_VERTICAL_DEG          (90.0f - 18.375f) // 行驶零位到直立的相对转角
 #define STEP_VERTICAL_RAD          { -STEP_VERTICAL_DEG * 0.01745329252f, STEP_VERTICAL_DEG * 0.01745329252f }
