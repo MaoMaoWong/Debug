@@ -59,6 +59,8 @@ static const uint8_t s_gate_order[SENSOR_GATE_NUM] = SENSOR_GATE_FRONT_TO_REAR;
 // Watch 按车头到车尾排列，gate_ms 是本次测试首次遮挡距启动的毫秒数。
 typedef struct {
     uint32_t gate_ms[SENSOR_GATE_NUM];
+    uint32_t avoid_move_ms[LEG_FRONT_JOINT_NUM]; // Gate confirmation to 1 deg, UINT32_MAX pending
+    float avoid_peak_deg[LEG_FRONT_JOINT_NUM];
     uint8_t phase, seen, chassis_phase; // 底盘 9 推进，10 延时，11 停车
     uint8_t failed_at; // 故障发生时的原始阶段
     float speed_mm_s;
@@ -110,6 +112,16 @@ static float Ramp(float current, float target, float delta)
         return current - delta;
     }
     return target;
+}
+
+// All ramped moves share signed velocity feedforward. Stop it at the endpoint.
+static void RampJoint(uint8_t i, float goal, float rate, float dt)
+{
+    float previous = s_joint_cmd[i];
+    float target = Ramp(previous, goal, rate * dt);
+    float velocity = (target == goal || target == previous) ? 0.0f : copysignf(rate, target - previous);
+    s_joint_cmd[i] = target;
+    LegSetJointTrajectory(i, target, velocity);
 }
 
 static void Enter(MotionState_t next)
@@ -380,8 +392,7 @@ static void ApplyTargets(float dt, float distance_mm)
     if (s_state >= MOTION_S2_VERTICAL){
         const float *goal = s_state < MOTION_S3_FRONT_TUCK ? s_vertical : s_flat;
         for (i = 0U; i < LEG_FRONT_JOINT_NUM; i++){
-            s_joint_cmd[i] = Ramp(s_joint_cmd[i], goal[i], STEP_JOINT_RATE_RAD_S * dt);
-            LegSetFrontJoint(i, s_joint_cmd[i], 0.0f);
+            RampJoint(i, goal[i], STEP_JOINT_RATE_RAD_S, dt);
         }
     }
     for (i = 0U; i < LEG_LIFT_NUM; i++){
@@ -413,6 +424,7 @@ static MotionFault_t StartReadiness(uint8_t bus_ok, uint8_t range_ok)
         return MOTION_FAULT_CHASSIS;
     }
 
+    if (!LegSampleLiftZero()) return MOTION_FAULT_START_POSE;
     offline = LegGetOfflineCode();
     if (offline < LEG_LIFT_NUM || !LegIsTravelOnline()){
         return MOTION_FAULT_LEG;
@@ -453,6 +465,9 @@ static void StopCalibration(uint8_t status)
     j60_calibrate = s_calibrating = s_abort_request = 0U;
 }
 
+// Peak absolute error per side, retained after shutdown until next start.
+volatile float j60_peak_error_deg[LEG_FRONT_JOINT_NUM];
+
 static uint8_t TestVertical(uint32_t now, uint8_t start)
 {
     static float initial[LEG_FRONT_JOINT_NUM];
@@ -465,6 +480,7 @@ static uint8_t TestVertical(uint32_t now, uint8_t start)
         uint8_t resume = s_vertical_paused;
         s_vertical_paused = 0U;
         for (uint8_t i = 0U; i < LEG_FRONT_JOINT_NUM; i++){
+            j60_peak_error_deg[i] = 0.0f;
             initial[i] = LegGetFrontJointAngle(i);
             float reference = resume ? s_pause_rad[i] : 0.0f;
             if (fabsf(initial[i] - reference) > J60_TEST_START_TOL_RAD){
@@ -479,10 +495,14 @@ static uint8_t TestVertical(uint32_t now, uint8_t start)
     // 两侧共用同一条时间曲线，起点、终点的目标速度均为零。
     float t = elapsed < J60_TEST_VERTICAL_MS ? (float)elapsed / J60_TEST_VERTICAL_MS : 1.0f;
     float fraction = t * t * (3.0f - 2.0f * t);
+    float fraction_rate = 6.0f * t * (1.0f - t) * (1000.0f / J60_TEST_VERTICAL_MS);
     uint8_t inside = elapsed >= J60_TEST_VERTICAL_MS && LegJ60Still();
     for (uint8_t i = 0U; i < LEG_FRONT_JOINT_NUM; i++){
         float target = initial[i] + (s_vertical[i] - initial[i]) * fraction;
-        LegSetFrontJoint(i, target, 0.0f);
+        float velocity = (s_vertical[i] - initial[i]) * fraction_rate;
+        LegSetJointTrajectory(i, target, velocity);
+        float error_deg = fabsf(target - LegGetFrontJointAngle(i)) * 57.2957795f;
+        if (error_deg > j60_peak_error_deg[i]) j60_peak_error_deg[i] = error_deg;
         if (fabsf(LegGetFrontJointAngle(i) - s_vertical[i]) > J60_TEST_END_TOL_RAD){
             inside = 0U;
         }
@@ -666,7 +686,7 @@ static float ManualJointTolerance(void)
 }
 
 // reason 1 顺序错误，2 尚未到位，3 暂停中，4 姿态复核，5 初始姿态不符。
-static void RejectManual(uint8_t cmd, uint8_t reason)
+static void RecordManualReject(uint8_t cmd, uint8_t reason)
 {
     ManualReject r = { .count = manual_reject.count + 1U, .cmd = cmd,
                        .step = manual_step, .status = manual_status, .reason = reason };
@@ -681,6 +701,11 @@ static void RejectManual(uint8_t cmd, uint8_t reason)
         if (fabsf(delta) > ManualJointTolerance()) r.mask |= 1U << (LEG_LIFT_NUM + i);
     }
     manual_reject = r;
+}
+
+static void RejectManual(uint8_t cmd, uint8_t reason)
+{
+    RecordManualReject(cmd, reason);
     manual_fault = MOTION_FAULT_START_POSE;
 }
 
@@ -727,13 +752,61 @@ static uint8_t ManualAtTarget(uint8_t *bad_motor)
     return mask == 0U;
 }
 
+static float s_avoid_start[LEG_FRONT_JOINT_NUM];
+static float s_avoid_speed[LEG_FRONT_JOINT_NUM];
+
+// Step 7: both rear legs share one trapezoidal profile. Never catch up by jumping
+// the target after a delay. Limit total delay so a stalled motor still trips.
+static float RearRetractFraction(uint32_t elapsed)
+{
+    static uint32_t last_ms;
+    static float delay_ms;
+    const float duration = MANUAL_REAR_RETRACT_MS;
+    const float ramp = REAR_RAMP_MS;
+    if (!elapsed){
+        last_ms = 0U;
+        delay_ms = 0.0f;
+    }
+    float lag = 0.0f;
+    for (uint8_t i = 2U; i < LEG_LIFT_NUM; ++i)
+        lag = fmaxf(lag, LegGetLiftMm(i) - s_lift_mm[i]);
+    // Slow from 10 mm lag to a brief hold at 13 mm, below the 15 mm trip.
+    float slow = fminf(1.0f, fmaxf(0.0f, (lag - 10.0f) / 3.0f));
+    delay_ms = fminf(REAR_MAX_DELAY_MS, delay_ms + slow * (elapsed - last_ms));
+    last_ms = elapsed;
+    float t = (float)elapsed - delay_ms;
+    if (t >= duration) return 1.0f;
+    if (t < ramp) return t * t / (2.0f * ramp * (duration - ramp));
+    float left = duration - t;
+    if (left < ramp) return 1.0f - left * left / (2.0f * ramp * (duration - ramp));
+    return (t - 0.5f * ramp) / (duration - ramp);
+}
+
 static void ManualTargets(float dt, uint32_t elapsed)
 {
     static float lift_start[LEG_LIFT_NUM];
+    float rear_fraction = manual_step == MS_RETRACT ? RearRetractFraction(elapsed) : 0.0f;
     for (uint8_t i = 0; i < LEG_FRONT_JOINT_NUM; i++){
         float goal = ManualJointGoal(i);
-        s_joint_cmd[i] = Ramp(s_joint_cmd[i], goal, MANUAL_JOINT_RAD_S * dt);
-        LegSetFrontJoint(i, s_joint_cmd[i], 0.0f);
+        if (manual_step == MS_CLEAR && !s_front_returning){
+            float actual = LegGetFrontJointAngle(i);
+            float previous = s_joint_cmd[i];
+            float remaining = fabsf(goal - previous);
+            float brake_speed = sqrtf(2.0f * J60_AVOID_ACCEL_RAD_S2 * remaining);
+            float speed = fminf(s_avoid_speed[i] + J60_AVOID_ACCEL_RAD_S2 * dt,
+                                fminf(J60_AVOID_RAD_S, brake_speed));
+            s_avoid_speed[i] = speed;
+            RampJoint(i, goal, speed, dt);
+            if (gate_run.seen & 1U){
+                float progress = (actual - s_avoid_start[i]) * (goal > s_avoid_start[i] ? 1.0f : -1.0f);
+                if (gate_run.avoid_move_ms[i] == UINT32_MAX && progress >= 0.017453293f)
+                    gate_run.avoid_move_ms[i] = HAL_GetTick() - s_run_ms - gate_run.gate_ms[0];
+                float error = fabsf(s_joint_cmd[i] - actual) * 57.2957795f;
+                if (error > gate_run.avoid_peak_deg[i]) gate_run.avoid_peak_deg[i] = error;
+            }
+        }else{
+            RampJoint(i, goal, MANUAL_JOINT_RAD_S, dt);
+        }
     }
     for (uint8_t i = 0; i < LEG_LIFT_NUM; i++){
         // 前摆先行时，前腿保持原高度，后腿一直支撑到步骤 7。
@@ -746,8 +819,12 @@ static void ManualTargets(float dt, uint32_t elapsed)
         uint8_t retract = goal < lift_start[i];
         uint32_t duration = retract ? MANUAL_RETRACT_DURATION_MS : MANUAL_LIFT_DURATION_MS;
         float rate = retract ? MANUAL_RETRACT_RATE_MM_S : MANUAL_LIFT_RATE_MM_S;
-        float travel = rate * ((float)move_ms * 0.001f);
-        s_lift_mm[i] = move_ms >= duration ? goal : Ramp(lift_start[i], goal, travel);
+        if (retract && i >= 2U && manual_step == MS_RETRACT){
+            s_lift_mm[i] = goal + (lift_start[i] - goal) * (1.0f - rear_fraction);
+        }else{
+            float travel = rate * ((float)move_ms * 0.001f);
+            s_lift_mm[i] = move_ms >= duration ? goal : Ramp(lift_start[i], goal, travel);
+        }
         LegSetLiftMm(i, s_lift_mm[i]);
     }
 }
@@ -934,6 +1011,14 @@ static void PollManual(uint8_t cmd, uint8_t bus_ok, float dt, uint8_t gates)
                 next = 1U;
             if (cmd <= MS_FINISH && (resume || next)){
                 if (next && cmd == MS_CLEAR) s_front_returning = 0U;
+                if (cmd == MS_CLEAR && !s_front_returning){
+                    for (uint8_t i = 0; i < LEG_FRONT_JOINT_NUM; ++i){
+                        s_avoid_speed[i] = 0.0f;
+                        s_avoid_start[i] = LegGetFrontJointAngle(i);
+                        if (next) gate_run.avoid_move_ms[i] = UINT32_MAX;
+                    }
+                    LegRequestJointUpdate();
+                }
                 if (next) s_parallel_return = cmd == MS_RETRACT && manual_status == M_BUSY;
                 return_settled.tracking = 0U;
                 manual_step = cmd;
@@ -1060,13 +1145,35 @@ static MotionFault_t DownTracking(void)
     return MOTION_FAULT_NONE;
 }
 
-static void DownLiftPair(uint8_t first, float from, float to, uint32_t elapsed, uint32_t duration)
+static void SetDownPairMm(uint8_t first, float mm)
 {
-    float mm = elapsed >= duration ? to : from + (to - from) * ((float)elapsed / duration);
     for (uint8_t i = first; i < first + 2U; i++){
         s_lift_mm[i] = mm;
         LegSetLiftMm(i, mm);
     }
+}
+
+static void DownLiftPair(uint8_t first, float from, float to, uint32_t elapsed, uint32_t duration)
+{
+    float mm = elapsed >= duration ? to : from + (to - from) * ((float)elapsed / duration);
+    SetDownPairMm(first, mm);
+}
+
+// B rear extension only. Integrate a trapezoid in mm and ms from the last gate.
+static float DownRearMm(uint32_t elapsed)
+{
+    const float stroke = MANUAL_LIFT_MM - STEP_TUCK_MM;
+    const float ramp = DOWN_REAR_RAMP_MS;
+    const float peak = DOWN_REAR_PEAK_RPM * 6.283185307f * LEG_LIFT_PITCH_RADIUS_MM /
+                       (60000.0f * LEG_GEARRATIO);
+    const float speed = fminf(peak, stroke / ramp);
+    const float end = stroke / speed + ramp;
+    float t = (float)elapsed;
+    if (t >= end) return MANUAL_LIFT_MM;
+    if (t < ramp) return STEP_TUCK_MM + 0.5f * speed * t * t / ramp;
+    float left = end - t;
+    if (left < ramp) return MANUAL_LIFT_MM - 0.5f * speed * left * left / ramp;
+    return STEP_TUCK_MM + speed * (t - 0.5f * ramp);
 }
 
 static MotionFault_t DownAdvance(uint32_t now, float dt)
@@ -1139,10 +1246,9 @@ static MotionFault_t DownAdvance(uint32_t now, float dt)
     float rate = down_run.phase <= DOWN_WAIT_SECOND ? MANUAL_JOINT_RAD_S : DOWN_J60_RETURN_RAD_S;
     for (uint8_t i = 0; i < LEG_FRONT_JOINT_NUM; i++){
         float previous = s_joint_cmd[i];
-        s_joint_cmd[i] = Ramp(previous, goal[i], rate * dt);
+        RampJoint(i, goal[i], rate, dt);
         if (previous != s_vertical[i] && s_joint_cmd[i] == s_vertical[i] && goal == s_vertical)
             s_down_target_ms[i] = now;
-        LegSetFrontJoint(i, s_joint_cmd[i], 0.0f);
     }
     if (down_run.phase < DOWN_LAND){
         if (!s_down_front_started && DownJointAt(s_flat)){
@@ -1152,12 +1258,25 @@ static MotionFault_t DownAdvance(uint32_t now, float dt)
         if (s_down_front_started)
             DownLiftPair(0U, STEP_TUCK_MM, DOWN_FRONT_MM, now - s_down_front_ms, DOWN_FRONT_MS);
         if (down_run.phase >= DOWN_WAIT_SECOND)
-            DownLiftPair(2U, STEP_TUCK_MM, MANUAL_LIFT_MM, now - s_down_start - down_run.clear_ms[3], DOWN_REAR_MS);
+            SetDownPairMm(2U, DownRearMm(now - s_down_start - down_run.clear_ms[3]));
     }else if (down_run.phase == DOWN_LAND){
         DownLiftPair(0U, MANUAL_LIFT_MM, STEP_TUCK_MM, now - s_down_phase_ms, DOWN_LAND_MS);
         DownLiftPair(2U, MANUAL_LIFT_MM, STEP_TUCK_MM, now - s_down_phase_ms, DOWN_LAND_MS);
     }
     return MOTION_FAULT_NONE;
+}
+
+// Check measured positions because ManualFreeze holds the feedback at timeout.
+static uint8_t AtAscentEnd(void)
+{
+    if (!ChassisStopped() || !LegTravelStopped() || !LegJ60Still()) return 0U;
+    for (uint8_t i = 0; i < LEG_FRONT_JOINT_NUM; ++i){
+        if (!(fabsf(LegGetFrontJointAngle(i) - s_vertical[i]) <= J60_RETRACT_TOL_RAD)) return 0U;
+    }
+    for (uint8_t i = 0; i < LEG_LIFT_NUM; ++i){
+        if (!(fabsf(LegGetLiftMm(i) - STEP_TUCK_MM) <= STEP_LIFT_TOL_MM)) return 0U;
+    }
+    return 1U;
 }
 
 static uint8_t StartDown(uint8_t bus_ok, float dt)
@@ -1171,9 +1290,13 @@ static uint8_t StartDown(uint8_t bus_ok, float dt)
         return 0U;
     }
     manual_fault = MOTION_FAULT_START_POSE;
-    if (!ChassisStopped() || !LegJ60Still() || (!JointsAt(s_home) && !JointsAt(s_vertical))) return 0U;
-    for (uint8_t i = 0; i < LEG_LIFT_NUM; ++i){
-        if (!(fabsf(LegGetLiftMm(i) - STEP_TUCK_MM) <= STEP_LIFT_TOL_MM)) return 0U;
+    if (s_manual){
+        if (!AtAscentEnd()) return 0U;
+    }else{
+        if (!ChassisStopped() || !LegJ60Still() || (!JointsAt(s_home) && !JointsAt(s_vertical))) return 0U;
+        for (uint8_t i = 0; i < LEG_LIFT_NUM; ++i){
+            if (!(fabsf(LegGetLiftMm(i) - STEP_TUCK_MM) <= STEP_LIFT_TOL_MM)) return 0U;
+        }
     }
     for (uint8_t p = 0; p < SENSOR_GATE_NUM; ++p){
         uint8_t i = s_gate_order[p];
@@ -1267,6 +1390,13 @@ static void PollJ60Boot(uint8_t cmd, float dt)
     if (j60_boot_status == BOOT_SYNC){
         // 保持轮询与失能处理，启动延时不占用 CAN2 同步超时。
         if (elapsed < J60_BOOT_DELAY_MS) return;
+        if (!LegSampleLiftZero()){
+            if (elapsed - J60_BOOT_DELAY_MS >= J60_BOOT_SYNC_MS){
+                manual_fault = MOTION_FAULT_START_POSE;
+                StopCalibration(12U);
+            }
+            return;
+        }
         if (elapsed - J60_BOOT_DELAY_MS >= J60_BOOT_SYNC_MS){
             MotionBusCaptureJ60Fault();
             StopCalibration(2U);
@@ -1306,7 +1436,7 @@ static void PollJ60Boot(uint8_t cmd, float dt)
         return;
     }
     s_cal_tx_ms = now;
-    if (LegIsFrontJointOnline(0U) && LegIsFrontJointOnline(1U)){
+    if (LegSampleBootZero()){
         j60_boot_status = BOOT_READY;
         j60_cal_status = 1U;
         if (manual_fault == MOTION_FAULT_START_POSE) manual_fault = 0U;
@@ -1361,6 +1491,23 @@ void MotionUpdate(float dt_s)
     if (down_run.phase != DOWN_OFF){
         PollDown(cmd, bus_ok, dt_s);
         return;
+    }
+    // 0x0C acknowledges an ascent timeout only. B requires a separate command.
+    if (cmd == 0x0CU && s_manual){
+        if (manual_status == M_FAULT && manual_fault == MOTION_FAULT_TIMEOUT &&
+            gate_run.phase == RUN_FAILED &&
+            (manual_step == MS_RETRACT || manual_step == MS_FINISH) &&
+            !s_abort_request && !s_start_request && j60_calibrate == 3U &&
+            !ManualCheck(bus_ok, dt_s) && AtAscentEnd()){
+            s_parallel_return = 0U;
+            gate_run.phase = RUN_DONE;
+            manual_step = MS_FINISH;
+            manual_fault = MOTION_FAULT_NONE;
+            ManualReady();
+        }else if (manual_status == M_FAULT){
+            RecordManualReject(cmd, 4U);
+        }
+        cmd = 0U;
     }
     if (cmd == 0x0BU && !s_abort_request && !s_start_request && j60_calibrate &&
         ((s_manual && manual_status == M_READY && manual_step == MS_FINISH) ||

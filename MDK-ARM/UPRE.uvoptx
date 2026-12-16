@@ -395,6 +395,11 @@
           <WinNumber>1</WinNumber>
           <ItemText>leg_fault.can_id</ItemText>
         </Ww>
+        <Ww>
+          <count>49</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>lift_zero_samples</ItemText>
+        </Ww>
       </WatchWindow1>
       <Tracepoint>
         <THDelay>0</THDelay>

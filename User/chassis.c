@@ -1,5 +1,6 @@
 /* 维护:王鸿旭,更新:2026.12.12 */
 #include "chassis.h"
+#include <math.h>
 
 #include "main.h"
 #include "motion_units.h"
@@ -76,7 +77,13 @@ void ChassisSetSpeed(float speed_rpm)
     s_speed_rpm = speed_rpm;
 
     for (i = 0U; i < CHASSIS_MOTOR_NUM; i++){
-        M3508GroupSetSpeedTarget(&M3508Group[CHASSIS_CAN_INDEX],(uint8_t)(CHASSIS_MOTOR_ID1 + i),s_speed_rpm * (float)s_motor_dir[i]);
+        M3508GroupTypedef *group = &M3508Group[CHASSIS_CAN_INDEX];
+        float rpm = s_speed_rpm * (float)s_motor_dir[i];
+        M3508GroupSetSpeedTarget(group, (uint8_t)(CHASSIS_MOTOR_ID1 + i), rpm);
+        // Inner PID adds this term before its existing current clamp.
+        float ff = rpm * CHASSIS_FF_RAW_PER_RPM;
+        group->Motor[i].Control.Pid.Inner.PID_Loop_Parameter.FeedForward =
+            fmaxf(-CHASSIS_FF_MAX_RAW, fminf(CHASSIS_FF_MAX_RAW, ff));
     }
 }
 

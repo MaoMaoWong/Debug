@@ -21,9 +21,11 @@ extern "C"
 #define LEG_RIGHT_REAR      3U
 
 void LegInit(void);
+uint8_t LegSampleLiftZero(void);
 uint8_t LegEnableJoints(void);
 uint8_t LegJ60EnableState(void);
 uint8_t LegJ60Still(void);
+uint8_t LegSampleBootZero(void);
 uint8_t LegPollJ60Calibration(float dt_s, uint8_t hold, uint8_t capture, uint8_t tracking);
 void LegDisableJoints(void);
 void LegCaptureJ60Fault(void);
@@ -43,6 +45,8 @@ float LegGetLiftMm(uint8_t leg);
 void LegHold(void);
 
 // 相对机械零位的角度 rad，前馈力矩 N·m
+void LegRequestJointUpdate(void);
+void LegSetJointTrajectory(uint8_t leg, float position_rad, float velocity_rad_s);
 void LegSetFrontJoint(uint8_t leg, float position_rad, float torque_ff);
 
 float LegGetFrontJointAngle(uint8_t leg);
