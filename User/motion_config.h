@@ -41,6 +41,9 @@
 
 /* 连贯测试，速度单位 mm/s。 */
 #define TEST_TRAVEL_MM_S           STEP_TRAVEL_MM_S
+#define TEST_LIFT_DRIVE_START_MM   250.0f        // 四腿均达到此高度后才允许低速推进
+#define TEST_LIFT_DRIVE_MM_S       100.0f
+#define TEST_LIFT_DRIVE_MAX_MS     200U
 #define TEST_CHASSIS_MM_S          400.0f        // sensor_gate[3] 触发时底盘 3508 接管
 #define TEST_CHASSIS_DELAY_MS      300U          // 后腿稳定收回后继续推进
 #define TEST_CHASSIS_TIMEOUT_MS    5000U         // 底盘接管后等待后腿到位的上限
@@ -50,9 +53,10 @@
 #define TEST_BRAKE_TIMEOUT_MS      2000U
 
 /* 分步与连贯测试共用的腿部轨迹。 */
-#define MANUAL_LIFT_DURATION_MS    1000U         // 四腿伸出
-#define MANUAL_RETRACT_DURATION_MS 700U          // 前腿、后腿各自收回的时间，不含前摆提前量
+#define MANUAL_LIFT_DURATION_MS    700U          // 四腿伸出
+#define MANUAL_RETRACT_DURATION_MS 500U          // 前腿、后腿各自收回的时间，不含前摆提前量
 #define MANUAL_LIFT_ERROR_MM       10.0f
+#define MANUAL_REAR_RETRACT_LAG_MM 15.0f         // 步骤 7 后腿收回轨迹中的允许滞后
 #define MANUAL_PUSH_TOL_MM         1.0f          // 第2步已到位后手推保持就绪的容差
 #define MANUAL_PUSH_JOINT_TOL_RAD  0.05235988f   // 第2步承重、手推及切换到第4步时 J60 允许偏差 ±3°
 #define MANUAL_JOINT_RAD_S         1.50f         // J60 前摆

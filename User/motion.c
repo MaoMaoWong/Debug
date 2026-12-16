@@ -677,12 +677,19 @@ static void ManualReady(void)
 static uint8_t ManualAtTarget(uint8_t *bad_motor)
 {
     uint8_t mask = 0U;
-    float joint_limit = manual_step == MS_CLEAR && manual_status == M_BUSY ? J60_TRACK_ERROR_RAD : J60_LOCK_ERROR_RAD;
+    uint8_t returning = manual_step == MS_RETRACT && s_front_returning &&
+                        (s_joint_cmd[0] != s_vertical[0] || s_joint_cmd[1] != s_vertical[1]);
+    float joint_limit = (manual_step == MS_CLEAR || returning) && manual_status == M_BUSY
+                        ? J60_TRACK_ERROR_RAD : J60_LOCK_ERROR_RAD;
     float tol = manual_step == MS_LIFT && manual_status == M_READY ? MANUAL_PUSH_TOL_MM : STEP_LIFT_TOL_MM;
     for (uint8_t i = 0; i < LEG_LIFT_NUM; i++){
         float actual = LegGetLiftMm(i);
         float goal = ManualLiftGoal(i);
-        if (*bad_motor == 0xFFU && fabsf(actual - s_lift_mm[i]) > MANUAL_LIFT_ERROR_MM) *bad_motor = i;
+        // 只放宽后腿收回时的滞后，超前和到达收回终点后的保持仍用原限值。
+        uint8_t rear_lag = i >= 2U && manual_step == MS_RETRACT && manual_status == M_BUSY &&
+                           s_lift_mm[i] > goal && actual > s_lift_mm[i];
+        float limit = rear_lag ? MANUAL_REAR_RETRACT_LAG_MM : MANUAL_LIFT_ERROR_MM;
+        if (*bad_motor == 0xFFU && fabsf(actual - s_lift_mm[i]) > limit) *bad_motor = i;
         if (s_lift_mm[i] != goal || fabsf(actual - goal) > tol) mask |= 1U << i;
     }
     for (uint8_t i = 0; i < LEG_FRONT_JOINT_NUM; i++){
@@ -726,8 +733,11 @@ enum { RUN_OFF, RUN_LIFT, RUN_TO_FIRST, RUN_TO_THIRD, RUN_REAR_WAIT, RUN_REAR,
 enum { GATE_FRONT = 1U, GATE_REAR = 4U };
 static uint32_t s_chassis_ms;
 static StableTimer s_stopped;
+static StableTimer s_rear_settled;
 static StableTimer s_gates_clear;
 static uint8_t s_waiting_clear;
+static uint8_t s_lift_drive_started;
+static uint32_t s_lift_drive_ms;
 
 static uint8_t GateOccupied(uint8_t position)
 {
@@ -735,20 +745,52 @@ static uint8_t GateOccupied(uint8_t position)
     return PhotoGateIsBlocked(i) || sensor_gate[i].raw_blocked;
 }
 
-// 仅在连贯测试中生成下一步指令，仍由原有位置和稳定性检查放行。
+// 单独检查升降位置，回直途中的 J60 仍由 ManualAtTarget 检查跟随误差。
+static uint8_t LiftsAtGoal(void)
+{
+    for (uint8_t i = 0; i < LEG_LIFT_NUM; ++i){
+        float goal = ManualLiftGoal(i);
+        if (s_lift_mm[i] != goal || !(fabsf(LegGetLiftMm(i) - goal) <= STEP_LIFT_TOL_MM)) return 0U;
+    }
+    return 1U;
+}
+
+static uint8_t CanRetractDuringReturn(void)
+{
+    return manual_step == MS_CLEAR && manual_status == M_BUSY && s_front_returning && LiftsAtGoal();
+}
+
+// 仅在连贯测试中生成下一步指令。
 static MotionFault_t RunGates(uint8_t gates, uint32_t now, uint8_t inside, uint8_t *cmd)
 {
     *cmd = 0U;
     uint8_t ready = manual_status == M_READY && inside;
     if (gate_run.phase == RUN_LIFT){
-        // 低位时地面会触发光电门，升起和等待通光期间不记录、不回放这些事件。
+        // 低位时地面会遮挡光电门。低速推进后若提前遇到台阶，停止并报错。
+        uint8_t clear = !GateOccupied(0) && !GateOccupied(2) && !GateOccupied(3);
+        uint8_t stable_clear = Stable(&s_gates_clear, clear, now);
+        gate_run.speed_mm_s = 0.0f;
+        if (s_lift_drive_started && (!clear || (gates & (GATE_FRONT | GATE_REAR))))
+            return MOTION_FAULT_GATE;
+        if (!ready && manual_status == M_BUSY && stable_clear){
+            uint8_t high = 1U;
+            for (uint8_t i = 0; i < LEG_LIFT_NUM; ++i){
+                if (!(LegGetLiftMm(i) >= TEST_LIFT_DRIVE_START_MM)) high = 0U;
+            }
+            if (high && !s_lift_drive_started){
+                s_lift_drive_started = 1U;
+                s_lift_drive_ms = now;
+            }
+            if (high && now - s_lift_drive_ms < TEST_LIFT_DRIVE_MAX_MS)
+                gate_run.speed_mm_s = TEST_LIFT_DRIVE_MM_S;
+        }
         if (!s_waiting_clear){
             if (!ready) return MOTION_FAULT_NONE;
             s_waiting_clear = 1U;
             s_phase_ms = now;
         }
         if (now - s_phase_ms >= TEST_GATE_CLEAR_TIMEOUT_MS) return MOTION_FAULT_GATE;
-        if (Stable(&s_gates_clear, ready && !GateOccupied(0) && !GateOccupied(2) && !GateOccupied(3), now)){
+        if (ready && stable_clear){
             gate_run.phase = RUN_TO_FIRST;
             s_phase_ms = now;
         }
@@ -783,16 +825,17 @@ static MotionFault_t RunGates(uint8_t gates, uint32_t now, uint8_t inside, uint8
         break;
     }
 
-    // 门 3 触发当周期即可收后腿，只等待前腿回直。
-    if (gate_run.phase == RUN_REAR_WAIT && ready && manual_step == MS_CLEAR){
+    // 第三道门与前腿避障到位，两条件均满足后，后腿收回与 J60 回直并行。
+    if (gate_run.phase == RUN_REAR_WAIT && manual_step == MS_CLEAR && (ready || CanRetractDuringReturn())){
         *cmd = MS_RETRACT;
         gate_run.phase = RUN_REAR;
+        s_rear_settled.tracking = 0U;
     }
 
-    // 末门只记录，步骤 7 稳定到位后才开始停车倒计时。
+    // 升降到位即开始停车倒计时，不等 J60 回直。步骤 9 仍须等全部到位。
     if (gate_run.chassis_phase == RUN_CHASSIS){
         if (now - s_chassis_ms >= TEST_CHASSIS_TIMEOUT_MS) return MOTION_FAULT_TIMEOUT;
-        if (manual_step == MS_RETRACT && ready){
+        if (manual_step == MS_RETRACT && Stable(&s_rear_settled, LiftsAtGoal(), now)){
             gate_run.chassis_phase = RUN_DELAY;
             s_chassis_ms = now;
         }
@@ -802,10 +845,9 @@ static MotionFault_t RunGates(uint8_t gates, uint32_t now, uint8_t inside, uint8
         s_chassis_ms = now;
         s_stopped.tracking = 0U;
     }
-    if (manual_step == MS_RETRACT && ready){
+    if (manual_step == MS_RETRACT && gate_run.chassis_phase >= RUN_DELAY){
+        if (!LiftsAtGoal() || (manual_status == M_READY && !inside)) return MOTION_FAULT_START_POSE;
         gate_run.phase = gate_run.chassis_phase;
-    }else if (manual_step == MS_RETRACT && gate_run.phase >= RUN_CHASSIS){
-        return MOTION_FAULT_START_POSE;
     }
     if (gate_run.chassis_phase == RUN_STOP){
         if (!Stable(&s_stopped, ChassisStopped(), now)){
@@ -863,6 +905,8 @@ static void PollManual(uint8_t cmd, uint8_t bus_ok, float dt, uint8_t gates)
         }else if (cmd && !fault){
             uint8_t resume = manual_status == M_PAUSED && cmd == manual_step;
             uint8_t next = manual_status == M_READY && inside && ManualNext(manual_step, cmd);
+            if (running && gate_run.phase == RUN_REAR && cmd == MS_RETRACT && CanRetractDuringReturn())
+                next = 1U;
             if (cmd <= MS_FINISH && (resume || next)){
                 if (next && cmd == MS_CLEAR) s_front_returning = 0U;
                 manual_step = cmd;
@@ -895,7 +939,7 @@ static void PollManual(uint8_t cmd, uint8_t bus_ok, float dt, uint8_t gates)
                 inside = ManualAtTarget(&bad_motor);
                 if (Stable(&settled, inside, now)){
                     if (manual_step == MS_CLEAR && !s_front_returning){
-                        // 收回和避障均稳定后回直，第二次到位才允许进入第7步。
+                        // 前腿收回、前摆均稳定后开始回直。连贯模式允许同时收后腿。
                         s_front_returning = 1U;
                         settled.tracking = 0U;
                     }else{
@@ -911,8 +955,10 @@ static void PollManual(uint8_t cmd, uint8_t bus_ok, float dt, uint8_t gates)
         if (gate_run.chassis_phase && (gate_run.phase == RUN_CANCELLED || gate_run.phase == RUN_FAILED))
             gate_run.chassis_phase = RUN_STOP;
         uint8_t chassis = gate_run.chassis_phase == RUN_CHASSIS || gate_run.chassis_phase == RUN_DELAY;
-        gate_run.speed_mm_s = drive ? TEST_TRAVEL_MM_S : (chassis ? TEST_CHASSIS_MM_S : 0.0f);
-        if (drive) LegSetTravelSpeed(WheelRpm(TEST_TRAVEL_MM_S, LEG_TRAVEL_WHEEL_RADIUS_MM));
+        if (gate_run.phase != RUN_LIFT)
+            gate_run.speed_mm_s = drive ? TEST_TRAVEL_MM_S : (chassis ? TEST_CHASSIS_MM_S : 0.0f);
+        if (drive || (gate_run.phase == RUN_LIFT && gate_run.speed_mm_s > 0.0f))
+            LegSetTravelSpeed(WheelRpm(gate_run.speed_mm_s, LEG_TRAVEL_WHEEL_RADIUS_MM));
         else LegCoastTravel();
         if (gate_run.chassis_phase){
             ChassisSetOutputSpeed(WheelRpm(chassis ? TEST_CHASSIS_MM_S : 0.0f, CHASSIS_WHEEL_RADIUS_MM));
@@ -1109,7 +1155,7 @@ void MotionUpdate(float dt_s)
             PollManual(MS_LIFT, bus_ok, dt_s, 0U);
             if (cmd == 10U && manual_status == M_BUSY){
                 gate_run = (RunTrace){ .phase = RUN_LIFT };
-                s_waiting_clear = s_gates_clear.tracking = 0U;
+                s_lift_drive_started = s_waiting_clear = s_gates_clear.tracking = 0U;
                 s_run_ms = HAL_GetTick();
             }
             return;

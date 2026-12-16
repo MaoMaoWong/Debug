@@ -370,6 +370,11 @@
           <WinNumber>1</WinNumber>
           <ItemText>manual_reject</ItemText>
         </Ww>
+        <Ww>
+          <count>44</count>
+          <WinNumber>1</WinNumber>
+          <ItemText>leg_fault.kind</ItemText>
+        </Ww>
       </WatchWindow1>
       <Tracepoint>
         <THDelay>0</THDelay>
