@@ -181,7 +181,7 @@ static void UpdateJoint(uint8_t i, float dt_s)
     if (!age_ms) m->feedback.age_s = 0.0f;
 }
 
-uint8_t LegPollJ60Calibration(float dt_s, uint8_t hold, uint8_t capture)
+uint8_t LegPollJ60Calibration(float dt_s, uint8_t hold, uint8_t capture, uint8_t tracking)
 {
     uint32_t failed = j60_tx_failed;
     for (uint8_t i = 0U; i < LEG_FRONT_JOINT_NUM; i++){
@@ -192,7 +192,7 @@ uint8_t LegPollJ60Calibration(float dt_s, uint8_t hold, uint8_t capture)
             return 0U;
         }else if (capture){
             J60MotorSetForcePosition(m, m->feedback.position, 0.0f);
-        }else if (fabsf(m->control.target - m->feedback.position) > J60_LOCK_ERROR_RAD){
+        }else if (fabsf(m->control.target - m->feedback.position) > (tracking ? J60_TRACK_ERROR_RAD : J60_LOCK_ERROR_RAD)){
             return 0U;
         }
     }

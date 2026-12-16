@@ -18,7 +18,7 @@
 #define CHASSIS_GEARRATIO          (3591.0f / 187.0f)
 #define LEG_GEARRATIO              (3591.0f / 187.0f)
 #define CHASSIS_MAX_SPEED_MM_S     1685.05f
-#define LEG_TRAVEL_MAX_MM_S        418.879f
+#define LEG_TRAVEL_MAX_MM_S        800.0f
 
 /* DT35 格式 3，正对台阶 */
 #define STEP_DT35_INDEX            0U            // CAN1 通道 0~3，对应 0x611~0x614
@@ -37,29 +37,30 @@
 #define STEP_APPROACH_MM_S         421.263f      // 底盘接近
 #define STEP_CREEP_MM_S            98.295f       // 底盘慢行
 #define STEP_CLIMB_MM_S            421.263f      // 底盘接管
-#define STEP_TRAVEL_MM_S           100.0f        // M2006 后轮推进
+#define STEP_TRAVEL_MM_S           800.0f        // M2006 后轮推进
 
 /* 连贯测试，速度单位 mm/s。 */
 #define TEST_TRAVEL_MM_S           STEP_TRAVEL_MM_S
-#define TEST_CHASSIS_MM_S          200.0f        // sensor_gate[3] 触发时底盘 3508 接管
-#define TEST_CHASSIS_DELAY_MS      500U          // sensor_gate[1] 触发后继续推进
-#define TEST_CHASSIS_TIMEOUT_MS    5000U         // 底盘接管后等最后一道门的上限
+#define TEST_CHASSIS_MM_S          400.0f        // sensor_gate[3] 触发时底盘 3508 接管
+#define TEST_CHASSIS_DELAY_MS      300U          // 后腿稳定收回后继续推进
+#define TEST_CHASSIS_TIMEOUT_MS    5000U         // 底盘接管后等待后腿到位的上限
 #define TEST_GATE_CLEAR_TIMEOUT_MS 2000U         // 升到位后等待动作门稳定通光的上限
 #define TEST_DRIVE_TIMEOUT_MS      15000U        // 2006 推进至 sensor_gate[3] 的上限
 #define TEST_STOP_MM_S             5.0f          // 底盘两轮低于此速度后确认停车
-#define TEST_REAR_DELAY_MS         150U          // sensor_gate[3] 触发至后腿收回的最短间隔
 #define TEST_BRAKE_TIMEOUT_MS      2000U
 
 /* 分步与连贯测试共用的腿部轨迹。 */
-#define MANUAL_LIFT_DURATION_MS    3000U         // 四腿伸出、前腿收回、后腿收回的单程时间
-#define MANUAL_LIFT_ERROR_MM       3.0f
+#define MANUAL_LIFT_DURATION_MS    1000U         // 四腿伸出
+#define MANUAL_RETRACT_DURATION_MS 700U          // 前腿、后腿各自收回的时间，不含前摆提前量
+#define MANUAL_LIFT_ERROR_MM       10.0f
 #define MANUAL_PUSH_TOL_MM         1.0f          // 第2步已到位后手推保持就绪的容差
 #define MANUAL_PUSH_JOINT_TOL_RAD  0.05235988f   // 第2步承重、手推及切换到第4步时 J60 允许偏差 ±3°
-#define MANUAL_JOINT_RAD_S         0.75f         // J60 前摆
+#define MANUAL_JOINT_RAD_S         1.50f         // J60 前摆
 #define MANUAL_JOINT_LEAD_MS       150U          // 前摆先于前腿收回，0 表示同步
 #define MANUAL_POSE_TIMEOUT_MS     8000U         // 非升降步骤
 #define MANUAL_LIFT_TIMEOUT_MS     40000U        // 共用于伸出和收回
-#if MANUAL_LIFT_DURATION_MS == 0U || MANUAL_LIFT_DURATION_MS + MANUAL_JOINT_LEAD_MS >= MANUAL_LIFT_TIMEOUT_MS
+#if MANUAL_LIFT_DURATION_MS == 0U || MANUAL_LIFT_DURATION_MS >= MANUAL_LIFT_TIMEOUT_MS || \
+    MANUAL_RETRACT_DURATION_MS == 0U || MANUAL_RETRACT_DURATION_MS + MANUAL_JOINT_LEAD_MS >= MANUAL_LIFT_TIMEOUT_MS
 #error Invalid front retraction duration
 #endif
 
@@ -70,6 +71,7 @@
 #define STEP_TUCK_MM               0.0f          // 完全收回上电
 #define MANUAL_LIFT_MM             STEP_LIFT_MM  // 手动使用完整行程
 #define MANUAL_LIFT_RATE_MM_S         ((MANUAL_LIFT_MM - STEP_TUCK_MM) * 1000.0f / MANUAL_LIFT_DURATION_MS)
+#define MANUAL_RETRACT_RATE_MM_S      ((MANUAL_LIFT_MM - STEP_TUCK_MM) * 1000.0f / MANUAL_RETRACT_DURATION_MS)
 #define LEG_LIFT_MIN_MM            (-3.141593f)
 #define LEG_LIFT_MAX_MM            410.0f        // 软件上限，机械行程另有余量
 #define STEP_LIFT_TOL_MM           0.628319f
@@ -81,8 +83,9 @@
 #define LEG_J60_ID_BASE            3U            // CAN2 左前 ID3，右前 ID4
 #define J60_ZERO_RAD               { -0.182533264f, -0.047416687f }
 #define J60_LOCK_STILL_RAD_S       0.1f          // 两侧连续静止后才锁存
+#define J60_TRACK_ERROR_RAD        0.12f         // 直立、前摆和回摆时的跟踪误差上限
 #define J60_LOCK_ERROR_RAD         0.08f         // 偏离锁定点过大时退出
-#define J60_TEST_VERTICAL_MS       2667U         // 71.625° 平滑过渡，原 8 s 的三分之一
+#define J60_TEST_VERTICAL_MS       1334U         // 71.625° 平滑过渡
 #define J60_TEST_START_TOL_RAD     0.035f        // 两侧都应在机械零位附近（约 2°）
 #define J60_TEST_END_TOL_RAD       0.0174533f    // 直立到位容差（约 1°）
 #define STEP_VERTICAL_DEG          (90.0f - 18.375f) // 行驶零位到直立的相对转角
@@ -97,6 +100,7 @@
 #define J60_BOOT_REPLY_MS          500U          // 使能应答、首帧反馈各自超时
 #define STEP_JOINT_PERIOD_MS       4U            // 关节发帧周期（ms）
 #define STEP_MOTOR_TIMEOUT_MS      20U           // 电机反馈超时（ms）
+#define MANUAL_START_RETRY_MS      50U           // 直立转升降前等待腿部反馈恢复的最长时间
 #define STEP_M3508_TEMP_LIMIT_C    95U           // M3508 过热阈值（℃）
 
 #define STEP_MAX_PERIOD_S          0.005f        // 控制周期上限（s）

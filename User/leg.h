@@ -24,7 +24,7 @@ void LegInit(void);
 uint8_t LegEnableJoints(void);
 uint8_t LegJ60EnableState(void);
 uint8_t LegJ60Still(void);
-uint8_t LegPollJ60Calibration(float dt_s, uint8_t hold, uint8_t capture);
+uint8_t LegPollJ60Calibration(float dt_s, uint8_t hold, uint8_t capture, uint8_t tracking);
 void LegDisableJoints(void);
 void LegCaptureJ60Fault(void);
 
