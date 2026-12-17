@@ -29,6 +29,7 @@ uint8_t LegSampleBootZero(void);
 uint8_t LegPollJ60Calibration(float dt_s, uint8_t hold, uint8_t capture, uint8_t tracking);
 void LegDisableJoints(void);
 void LegCaptureJ60Fault(void);
+void LegCaptureLiftFault(void);
 
 // 周期 1 ms
 void LegUpdate(float dt_s);
@@ -41,12 +42,15 @@ void LegParseJ60Feedback(uint32_t id, const uint8_t *data, uint8_t len);
 
 // 升降目标与反馈均为齿条位移（mm）
 void LegSetLiftMm(uint8_t leg, float lift_mm);
+void LegSetLiftMmWithFF(uint8_t leg, float lift_mm, float speed_ff_gain);
 float LegGetLiftMm(uint8_t leg);
 void LegHold(void);
 
 // 相对机械零位的角度 rad，前馈力矩 N·m
 void LegRequestJointUpdate(void);
 void LegSetJointTrajectory(uint8_t leg, float position_rad, float velocity_rad_s);
+void LegSetAvoidTrajectory(uint8_t leg, float position_rad, float velocity_rad_s);
+void LegSetJointVelocityFF(uint8_t leg, float position_rad, float velocity_ff_rad_s);
 void LegSetFrontJoint(uint8_t leg, float position_rad, float torque_ff);
 
 float LegGetFrontJointAngle(uint8_t leg);

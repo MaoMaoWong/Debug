@@ -22,7 +22,9 @@
 static const int8_t s_lift_dir[LEG_LIFT_NUM] = LEG_LIFT_DIRS;
 static const int8_t s_travel_dir[LEG_TRAVEL_NUM] = LEG_TRAVEL_DIRS;
 static float s_joint_dt;
+static uint32_t s_joint_period_ms = STEP_JOINT_PERIOD_MS;
 static float s_prev_lift_rad[LEG_LIFT_NUM];
+static float s_lift_ff_gain[LEG_LIFT_NUM];
 static float s_lift_zero_rad[LEG_LIFT_NUM];
 static uint32_t s_lift_zero_frame[LEG_LIFT_NUM];
 volatile uint32_t lift_zero_samples;
@@ -77,10 +79,33 @@ static float s_joint_zero[LEG_FRONT_JOINT_NUM] = J60_ZERO_RAD;
 static uint32_t s_zero_frame[LEG_FRONT_JOINT_NUM];
 volatile uint32_t j60_zero_samples;
 volatile uint32_t j60_tx_queued, j60_tx_failed;
-// 在失能清除 ack 前锁存，索引 0 左、1 右。age_ms 为距最近一次解析位置帧的时间。
+// Watch：首次升降故障时的上一周期指令和最新反馈，按左前、右前、左后、右后排列。
+volatile struct {
+    float target_rpm, ff_rpm;
+    int16_t speed_rpm, raw_rpm, current_cmd, current_fb;
+    uint32_t age_ms;
+} lift_fault[LEG_LIFT_NUM];
+
+void LegCaptureLiftFault(void)
+{
+    uint32_t now = HAL_GetTick();
+    for (uint8_t i = 0; i < LEG_LIFT_NUM; ++i){
+        const M3508Typedef *m = &M3508Group[LEG_LIFT_CAN_INDEX].Motor[i];
+        lift_fault[i].target_rpm = m->Control.SpeedTarget;
+        lift_fault[i].ff_rpm = m->Control.Pid.Outer.PID_Loop_Parameter.FeedForward;
+        lift_fault[i].speed_rpm = m->Feedback.Speed;
+        lift_fault[i].raw_rpm = m->Feedback.SpeedRaw;
+        lift_fault[i].current_cmd = m->Control.CurrentOutput;
+        lift_fault[i].current_fb = m->Feedback.Current;
+        lift_fault[i].age_ms = now - m->Feedback.LastUpdateMs;
+    }
+}
+
+// 失能或手动故障保持前锁存，索引 0 左、1 右。age_ms 为距最近一次解析位置帧的时间。
 volatile struct {
     uint32_t age_ms[LEG_FRONT_JOINT_NUM], tx_failed;
     uint8_t ack[LEG_FRONT_JOINT_NUM], enabled[LEG_FRONT_JOINT_NUM];
+    float velocity_rad_s[LEG_FRONT_JOINT_NUM], torque_nm[LEG_FRONT_JOINT_NUM];
 } j60_fault;
 
 void LegCaptureJ60Fault(void)
@@ -92,6 +117,8 @@ void LegCaptureJ60Fault(void)
         j60_fault.age_ms[i] = fb->update_cnt ? now - s_joint_ms[i] : UINT32_MAX;
         j60_fault.ack[i] = fb->ack;
         j60_fault.enabled[i] = fb->enable_result;
+        j60_fault.velocity_rad_s[i] = fb->velocity;
+        j60_fault.torque_nm[i] = fb->torque;
     }
 }
 volatile uint8_t j60_disable_ack; // bit0 左、bit1 右，3 表示双方已确认失能
@@ -134,6 +161,7 @@ void LegInit(void)
         s_lift_zero_rad[i] = lift_zero_mm[i] = 0.0f;
         s_lift_zero_frame[i] = 0U;
         s_prev_lift_rad[i] = M3508Group[LEG_LIFT_CAN_INDEX].Motor[i].Control.PositionTarget;
+        s_lift_ff_gain[i] = LIFT_SPEED_FF_GAIN;
     }
     LegStopTravel();
     j60_zero_samples = 0U;
@@ -298,19 +326,20 @@ void LegSupportUpdate(float dt_s)
         s_prev_lift_rad[i] = target;
         float rpm = dt_s > 0.0f && dt_s <= STEP_MAX_PERIOD_S ?
                     delta * (60.0f / 6.283185307f) / dt_s : 0.0f;
-        outer->FeedForward = LIFT_SPEED_FF_GAIN * fmaxf(-outer->MaxOut, fminf(outer->MaxOut, rpm));
+        outer->FeedForward = s_lift_ff_gain[i] * fmaxf(-outer->MaxOut, fminf(outer->MaxOut, rpm));
     }
     M3508GroupUpdate(&M3508Group[LEG_LIFT_CAN_INDEX]);
 
-    // 降低关节发帧频率，减轻 CAN2 负载
+    // 前摆轨迹每个控制周期请求快速发帧，退出后自动恢复常规周期。
     s_joint_dt += dt_s;
-    if (s_joint_update_requested || s_joint_dt >= STEP_JOINT_PERIOD_MS * 0.001f){
+    if (s_joint_update_requested || s_joint_dt >= s_joint_period_ms * 0.001f){
         s_joint_update_requested = 0U;
         for (i = 0U; i < LEG_FRONT_JOINT_NUM; i++){
             UpdateJoint(i, s_joint_dt);
         }
         s_joint_dt = 0.0f;
     }
+    s_joint_period_ms = STEP_JOINT_PERIOD_MS;
 }
 
 void LegParseTravelFeedback(uint32_t id, const uint8_t *data)
@@ -402,6 +431,11 @@ uint8_t LegSampleLiftZero(void)
 
 void LegSetLiftMm(uint8_t leg, float lift_mm)
 {
+    LegSetLiftMmWithFF(leg, lift_mm, LIFT_SPEED_FF_GAIN);
+}
+
+void LegSetLiftMmWithFF(uint8_t leg, float lift_mm, float speed_ff_gain)
+{
     if (leg >= LEG_LIFT_NUM){
         return;
     }
@@ -411,6 +445,7 @@ void LegSetLiftMm(uint8_t leg, float lift_mm)
         lift_mm = LEG_LIFT_MIN_MM;
     }
 
+    s_lift_ff_gain[leg] = speed_ff_gain;
     M3508GroupSetPositionTarget(&M3508Group[LEG_LIFT_CAN_INDEX], (uint8_t)(LEG_LIFT_ID_BASE + leg),
                                 s_lift_zero_rad[leg] + s_lift_dir[leg] * lift_mm * LEG_GEARRATIO / LEG_LIFT_PITCH_RADIUS_MM);
 }
@@ -436,6 +471,7 @@ void LegHold(void)
         M3508Typedef *m = &M3508Group[LEG_LIFT_CAN_INDEX].Motor[i];
         m->Control.PositionTarget = m->Feedback.Angle;
         s_prev_lift_rad[i] = m->Control.PositionTarget;
+        s_lift_ff_gain[i] = LIFT_SPEED_FF_GAIN;
         m->Control.Pid.Outer.PID_Loop_Parameter.FeedForward = 0.0f;
     }
     for (i = 0U; i < LEG_FRONT_JOINT_NUM; i++){
@@ -456,9 +492,22 @@ void LegSetFrontJoint(uint8_t leg, float position_rad, float torque_ff)
 
 void LegSetJointTrajectory(uint8_t leg, float position_rad, float velocity_rad_s)
 {
+    LegSetJointVelocityFF(leg, position_rad, J60_VELOCITY_FF_GAIN * velocity_rad_s);
+}
+
+void LegSetAvoidTrajectory(uint8_t leg, float position_rad, float velocity_rad_s)
+{
+    if (leg >= LEG_FRONT_JOINT_NUM) return;
+    LegSetJointVelocityFF(leg, position_rad, J60_AVOID_VELOCITY_FF_GAIN * velocity_rad_s);
+    s_j60[leg].control.position_kp = J60_AVOID_KP;
+    s_joint_period_ms = J60_AVOID_PERIOD_MS;
+}
+
+void LegSetJointVelocityFF(uint8_t leg, float position_rad, float velocity_ff_rad_s)
+{
     if (leg >= LEG_FRONT_JOINT_NUM) return;
     LegSetFrontJoint(leg, position_rad, 0.0f);
-    s_j60[leg].control.velocity_feedforward = J60_VELOCITY_FF_GAIN * velocity_rad_s;
+    s_j60[leg].control.velocity_feedforward = velocity_ff_rad_s;
 }
 
 float LegGetFrontJointAngle(uint8_t leg)

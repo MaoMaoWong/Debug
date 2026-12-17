@@ -64,6 +64,10 @@ typedef struct {
     uint8_t phase, seen, chassis_phase; // 底盘 9 推进，10 延时，11 停车
     uint8_t failed_at; // 故障发生时的原始阶段
     float speed_mm_s;
+    // gate_ms 和以下阶段时间均从升起开始计，total_ms 另含一键启动的直立时间。
+    uint32_t vertical_ms, lift_ready_ms, rear_start_ms, rear_ready_ms, brake_ms, total_ms;
+    uint32_t rear_at_ms; // 收腿实测到位，不含最后的稳定等待
+    float rear_delay_ms; // 本次后腿跟随滞后导致的累计轨迹延时
 } RunTrace;
 volatile RunTrace gate_run;
 // 下台阶独立记录，clear_ms 按车头至车尾排列，时间相对本次倒车起点。
@@ -71,6 +75,12 @@ typedef struct {
     uint32_t clear_ms[SENSOR_GATE_NUM];
     uint8_t phase, seen, failed_at, dual_drive, waiting_support;
     float speed_mm_s;
+    uint32_t second_wait_ms; // 第二门通光至允许回直的行驶时间
+    uint32_t overrun_ms, support_stop_ms; // 首门至开始下降的总时间、其中零速等待时间
+    float overrun_mm; // 首门后倒车指令积分，非实测位移
+    float support_min_mm_s; // 首门至开始下降的最小倒车指令幅值
+    uint8_t support_stop_mask; // 首次停轮原因：1 J60，2 前腿，4 后腿，8 稳定时间不足
+    float rear_peak_lag_mm[2]; // 后腿伸出期间最大正向滞后，左后、右后
 } DownTrace;
 volatile DownTrace down_run;
 enum DownPhase {
@@ -79,6 +89,7 @@ enum DownPhase {
     DOWN_PAUSED, DOWN_FAILED, DOWN_RELEASED
 };
 static uint32_t s_run_ms, s_phase_ms;
+static uint32_t s_ascent_cmd_ms;
 static uint8_t s_vertical_paused;
 static float s_pause_rad[LEG_FRONT_JOINT_NUM];
 
@@ -115,13 +126,14 @@ static float Ramp(float current, float target, float delta)
 }
 
 // All ramped moves share signed velocity feedforward. Stop it at the endpoint.
-static void RampJoint(uint8_t i, float goal, float rate, float dt)
+static void RampJoint(uint8_t i, float goal, float rate, float dt, uint8_t avoiding)
 {
     float previous = s_joint_cmd[i];
     float target = Ramp(previous, goal, rate * dt);
     float velocity = (target == goal || target == previous) ? 0.0f : copysignf(rate, target - previous);
     s_joint_cmd[i] = target;
-    LegSetJointTrajectory(i, target, velocity);
+    if (avoiding) LegSetAvoidTrajectory(i, target, velocity);
+    else LegSetJointTrajectory(i, target, velocity);
 }
 
 static void Enter(MotionState_t next)
@@ -392,7 +404,7 @@ static void ApplyTargets(float dt, float distance_mm)
     if (s_state >= MOTION_S2_VERTICAL){
         const float *goal = s_state < MOTION_S3_FRONT_TUCK ? s_vertical : s_flat;
         for (i = 0U; i < LEG_FRONT_JOINT_NUM; i++){
-            RampJoint(i, goal[i], STEP_JOINT_RATE_RAD_S, dt);
+            RampJoint(i, goal[i], STEP_JOINT_RATE_RAD_S, dt, 0U);
         }
     }
     for (i = 0U; i < LEG_LIFT_NUM; i++){
@@ -627,6 +639,7 @@ static void RecordLegFault(uint8_t code, uint8_t tracking)
     if (leg_fault.kind || code >= 8U) return;
     ManualLegFault f = { .kind = 1U, .motor_code = code };
     if (code < LEG_LIFT_NUM){
+        LegCaptureLiftFault();
         f.can_id = code + 1U;
         if (tracking){
             f.kind = 2U;
@@ -729,16 +742,23 @@ static uint8_t ManualAtTarget(uint8_t *bad_motor)
 {
     uint8_t mask = 0U;
     uint8_t returning = manual_step == MS_RETRACT && s_parallel_return;
-    float joint_limit = (manual_step == MS_CLEAR || returning) && manual_status == M_BUSY
-                        ? J60_TRACK_ERROR_RAD : fmaxf(J60_LOCK_ERROR_RAD, ManualJointTolerance());
+    float joint_limit = fmaxf(J60_LOCK_ERROR_RAD, ManualJointTolerance());
+    if (manual_status == M_BUSY && (manual_step == MS_CLEAR || returning)){
+        joint_limit = (manual_step == MS_CLEAR && !s_front_returning)
+                      ? J60_AVOID_TRACK_ERROR_RAD : J60_TRACK_ERROR_RAD;
+    }
     float tol = manual_step == MS_LIFT && manual_status == M_READY ? MANUAL_PUSH_TOL_MM : STEP_LIFT_TOL_MM;
     for (uint8_t i = 0; i < LEG_LIFT_NUM; i++){
         float actual = LegGetLiftMm(i);
         float goal = ManualLiftGoal(i);
-        // 只放宽后腿收回时的滞后，超前和到达收回终点后的保持仍用原限值。
-        uint8_t rear_lag = i >= 2U && manual_step == MS_RETRACT && manual_status == M_BUSY &&
-                           s_lift_mm[i] > goal && actual > s_lift_mm[i];
-        float limit = rear_lag ? MANUAL_REAR_RETRACT_LAG_MM : MANUAL_LIFT_ERROR_MM;
+        // 收回时实际伸出量大于轨迹目标才算滞后。
+        float limit = MANUAL_LIFT_ERROR_MM;
+        if (manual_status == M_BUSY && s_lift_mm[i] > goal && actual > s_lift_mm[i]){
+            if (i < 2U && manual_step == MS_CLEAR && s_lift_mm[i] < MANUAL_LIFT_MM)
+                limit = MANUAL_FRONT_RETRACT_LAG_MM;
+            if (i >= 2U && manual_step == MS_RETRACT)
+                limit = MANUAL_REAR_RETRACT_LAG_MM;
+        }
         if (*bad_motor == 0xFFU && fabsf(actual - s_lift_mm[i]) > limit) *bad_motor = i;
         if (s_lift_mm[i] != goal || fabsf(actual - goal) > tol) mask |= 1U << i;
     }
@@ -755,14 +775,21 @@ static uint8_t ManualAtTarget(uint8_t *bad_motor)
 static float s_avoid_start[LEG_FRONT_JOINT_NUM];
 static float s_avoid_speed[LEG_FRONT_JOINT_NUM];
 
+static float TrapezoidFraction(float t, float duration, float ramp)
+{
+    if (t >= duration) return 1.0f;
+    if (t < ramp) return t * t / (2.0f * ramp * (duration - ramp));
+    float left = duration - t;
+    if (left < ramp) return 1.0f - left * left / (2.0f * ramp * (duration - ramp));
+    return (t - 0.5f * ramp) / (duration - ramp);
+}
+
 // Step 7: both rear legs share one trapezoidal profile. Never catch up by jumping
 // the target after a delay. Limit total delay so a stalled motor still trips.
 static float RearRetractFraction(uint32_t elapsed)
 {
     static uint32_t last_ms;
     static float delay_ms;
-    const float duration = MANUAL_REAR_RETRACT_MS;
-    const float ramp = REAR_RAMP_MS;
     if (!elapsed){
         last_ms = 0U;
         delay_ms = 0.0f;
@@ -773,18 +800,16 @@ static float RearRetractFraction(uint32_t elapsed)
     // Slow from 10 mm lag to a brief hold at 13 mm, below the 15 mm trip.
     float slow = fminf(1.0f, fmaxf(0.0f, (lag - 10.0f) / 3.0f));
     delay_ms = fminf(REAR_MAX_DELAY_MS, delay_ms + slow * (elapsed - last_ms));
+    gate_run.rear_delay_ms = delay_ms;
     last_ms = elapsed;
-    float t = (float)elapsed - delay_ms;
-    if (t >= duration) return 1.0f;
-    if (t < ramp) return t * t / (2.0f * ramp * (duration - ramp));
-    float left = duration - t;
-    if (left < ramp) return 1.0f - left * left / (2.0f * ramp * (duration - ramp));
-    return (t - 0.5f * ramp) / (duration - ramp);
+    return TrapezoidFraction((float)elapsed - delay_ms, MANUAL_REAR_RETRACT_MS, REAR_RAMP_MS);
 }
 
 static void ManualTargets(float dt, uint32_t elapsed)
 {
     static float lift_start[LEG_LIFT_NUM];
+    float lift_fraction = manual_step == MS_LIFT
+        ? TrapezoidFraction(elapsed, MANUAL_LIFT_DURATION_MS, MANUAL_LIFT_RAMP_MS) : 0.0f;
     float rear_fraction = manual_step == MS_RETRACT ? RearRetractFraction(elapsed) : 0.0f;
     for (uint8_t i = 0; i < LEG_FRONT_JOINT_NUM; i++){
         float goal = ManualJointGoal(i);
@@ -796,7 +821,7 @@ static void ManualTargets(float dt, uint32_t elapsed)
             float speed = fminf(s_avoid_speed[i] + J60_AVOID_ACCEL_RAD_S2 * dt,
                                 fminf(J60_AVOID_RAD_S, brake_speed));
             s_avoid_speed[i] = speed;
-            RampJoint(i, goal, speed, dt);
+            RampJoint(i, goal, speed, dt, 1U);
             if (gate_run.seen & 1U){
                 float progress = (actual - s_avoid_start[i]) * (goal > s_avoid_start[i] ? 1.0f : -1.0f);
                 if (gate_run.avoid_move_ms[i] == UINT32_MAX && progress >= 0.017453293f)
@@ -805,7 +830,7 @@ static void ManualTargets(float dt, uint32_t elapsed)
                 if (error > gate_run.avoid_peak_deg[i]) gate_run.avoid_peak_deg[i] = error;
             }
         }else{
-            RampJoint(i, goal, MANUAL_JOINT_RAD_S, dt);
+            RampJoint(i, goal, MANUAL_JOINT_RAD_S, dt, 0U);
         }
     }
     for (uint8_t i = 0; i < LEG_LIFT_NUM; i++){
@@ -817,23 +842,31 @@ static void ManualTargets(float dt, uint32_t elapsed)
         float goal = ManualLiftGoal(i);
         uint32_t move_ms = elapsed - delay_ms;
         uint8_t retract = goal < lift_start[i];
-        uint32_t duration = retract ? MANUAL_RETRACT_DURATION_MS : MANUAL_LIFT_DURATION_MS;
-        float rate = retract ? MANUAL_RETRACT_RATE_MM_S : MANUAL_LIFT_RATE_MM_S;
-        if (retract && i >= 2U && manual_step == MS_RETRACT){
+        if (manual_step == MS_LIFT){
+            s_lift_mm[i] = goal + (lift_start[i] - goal) * (1.0f - lift_fraction);
+        }else if (front && retract){
+            float fraction = TrapezoidFraction(move_ms, MANUAL_RETRACT_DURATION_MS, FRONT_RETRACT_RAMP_MS);
+            s_lift_mm[i] = goal + (lift_start[i] - goal) * (1.0f - fraction);
+        }else if (retract && i >= 2U && manual_step == MS_RETRACT){
             s_lift_mm[i] = goal + (lift_start[i] - goal) * (1.0f - rear_fraction);
         }else{
+            uint32_t duration = retract ? MANUAL_RETRACT_DURATION_MS : MANUAL_LIFT_DURATION_MS;
+            float rate = retract ? MANUAL_RETRACT_RATE_MM_S : MANUAL_LIFT_RATE_MM_S;
             float travel = rate * ((float)move_ms * 0.001f);
             s_lift_mm[i] = move_ms >= duration ? goal : Ramp(lift_start[i], goal, travel);
         }
-        LegSetLiftMm(i, s_lift_mm[i]);
+        float gain = front && retract && !s_front_returning ? FRONT_RETRACT_FF_GAIN : LIFT_SPEED_FF_GAIN;
+        LegSetLiftMmWithFF(i, s_lift_mm[i], gain);
     }
 }
 
 enum { RUN_OFF, RUN_LIFT, RUN_TO_FIRST, RUN_TO_THIRD, RUN_REAR_WAIT, RUN_REAR,
        RUN_DONE, RUN_CANCELLED, RUN_FAILED, RUN_CHASSIS, RUN_DELAY, RUN_STOP };
 // GateEvents 位序按车身位置排列，对应 sensor_gate 下标 2、0、3、1。
-enum { GATE_FRONT = 1U, GATE_REAR = 4U };
+enum { GATE_FRONT = 1U, GATE_SECOND = 2U, GATE_REAR = 4U };
 static uint32_t s_chassis_ms;
+static uint32_t s_exit_duration_ms;
+
 static StableTimer s_stopped;
 static StableTimer s_rear_settled;
 static StableTimer s_gates_clear;
@@ -857,9 +890,11 @@ static uint8_t LiftsAtGoal(void)
     return 1U;
 }
 
-static uint8_t CanRetractDuringReturn(void)
+static uint8_t CanOverlapRear(uint8_t inside)
 {
-    return manual_step == MS_CLEAR && manual_status == M_BUSY && s_front_returning && LiftsAtGoal();
+    if (manual_step != MS_CLEAR || manual_status != M_BUSY || !LiftsAtGoal()) return 0U;
+    // 第三门已触发时，前摆实测到位且双侧静止即可并行，省去最多一个稳定周期。
+    return s_front_returning || (inside && JointTargetsReached(s_flat, J60_TEST_END_TOL_RAD) && LegJ60Still());
 }
 
 // 仅在连贯测试中生成下一步指令。
@@ -888,6 +923,7 @@ static MotionFault_t RunGates(uint8_t gates, uint32_t now, uint8_t inside, uint8
         }
         if (!s_waiting_clear){
             if (!ready) return MOTION_FAULT_NONE;
+            gate_run.lift_ready_ms = now - s_run_ms;
             s_waiting_clear = 1U;
             s_phase_ms = now;
         }
@@ -928,9 +964,10 @@ static MotionFault_t RunGates(uint8_t gates, uint32_t now, uint8_t inside, uint8
     }
 
     // 第三道门与前腿避障到位，两条件均满足后，后腿收回与 J60 回直并行。
-    if (gate_run.phase == RUN_REAR_WAIT && manual_step == MS_CLEAR && (ready || CanRetractDuringReturn())){
+    if (gate_run.phase == RUN_REAR_WAIT && manual_step == MS_CLEAR && (ready || CanOverlapRear(inside))){
         *cmd = MS_RETRACT;
         gate_run.phase = RUN_REAR;
+        gate_run.rear_start_ms = now - s_run_ms;
         s_rear_settled.tracking = 0U;
     }
 
@@ -938,12 +975,16 @@ static MotionFault_t RunGates(uint8_t gates, uint32_t now, uint8_t inside, uint8
     if (gate_run.chassis_phase == RUN_CHASSIS){
         if (now - s_chassis_ms >= TEST_CHASSIS_TIMEOUT_MS) return MOTION_FAULT_TIMEOUT;
         if (manual_step == MS_RETRACT && Stable(&s_rear_settled, LiftsAtGoal(), now)){
+            gate_run.rear_at_ms = s_rear_settled.since - s_run_ms;
+            s_exit_duration_ms = (uint32_t)(UP_EXIT_DISTANCE_MM * 1000.0f / TEST_CHASSIS_MM_S + 0.5f);
             gate_run.chassis_phase = RUN_DELAY;
+            gate_run.rear_ready_ms = now - s_run_ms;
             s_chassis_ms = now;
         }
     }
-    if (gate_run.chassis_phase == RUN_DELAY && now - s_chassis_ms >= TEST_CHASSIS_DELAY_MS){
+    if (gate_run.chassis_phase == RUN_DELAY && now - s_chassis_ms >= s_exit_duration_ms){
         gate_run.chassis_phase = RUN_STOP;
+        gate_run.brake_ms = now - s_run_ms;
         s_chassis_ms = now;
         s_stopped.tracking = 0U;
     }
@@ -958,9 +999,20 @@ static MotionFault_t RunGates(uint8_t gates, uint32_t now, uint8_t inside, uint8
             *cmd = MS_FINISH;
         }else if (ready && manual_step == MS_FINISH){
             gate_run.phase = RUN_DONE;
+            gate_run.total_ms = now - s_ascent_cmd_ms;
         }
     }
     return MOTION_FAULT_NONE;
+}
+
+// 第二门首次遮挡后按时间减速，第三门接管时即使第二门漏检也直接给低速。
+static float UpTravelSpeed(uint32_t now)
+{
+    if (gate_run.phase != RUN_TO_THIRD || !(gate_run.seen & GATE_SECOND)) return TEST_TRAVEL_MM_S;
+    uint32_t elapsed = now - s_run_ms - gate_run.gate_ms[1];
+    if (elapsed >= UP_SECOND_DECEL_MS) return UP_REAR_CLEAR_MM_S;
+    return TEST_TRAVEL_MM_S + (UP_REAR_CLEAR_MM_S - TEST_TRAVEL_MM_S) *
+           ((float)elapsed / UP_SECOND_DECEL_MS);
 }
 
 static void PollManual(uint8_t cmd, uint8_t bus_ok, float dt, uint8_t gates)
@@ -1007,7 +1059,7 @@ static void PollManual(uint8_t cmd, uint8_t bus_ok, float dt, uint8_t gates)
         }else if (cmd && !fault){
             uint8_t resume = manual_status == M_PAUSED && cmd == manual_step;
             uint8_t next = manual_status == M_READY && inside && ManualNext(manual_step, cmd);
-            if (running && gate_run.phase == RUN_REAR && cmd == MS_RETRACT && CanRetractDuringReturn())
+            if (running && gate_run.phase == RUN_REAR && cmd == MS_RETRACT && CanOverlapRear(inside))
                 next = 1U;
             if (cmd <= MS_FINISH && (resume || next)){
                 if (next && cmd == MS_CLEAR) s_front_returning = 0U;
@@ -1020,6 +1072,7 @@ static void PollManual(uint8_t cmd, uint8_t bus_ok, float dt, uint8_t gates)
                     LegRequestJointUpdate();
                 }
                 if (next) s_parallel_return = cmd == MS_RETRACT && manual_status == M_BUSY;
+                if (s_parallel_return) s_front_returning = 1U;
                 return_settled.tracking = 0U;
                 manual_step = cmd;
                 manual_recheck_mask = 0U;
@@ -1038,6 +1091,9 @@ static void PollManual(uint8_t cmd, uint8_t bus_ok, float dt, uint8_t gates)
         uint32_t timeout = lifting ? MANUAL_LIFT_TIMEOUT_MS : MANUAL_POSE_TIMEOUT_MS;
         if (manual_status == M_BUSY && elapsed >= timeout) fault = MOTION_FAULT_TIMEOUT;
         if (fault){
+            // 首次故障时锁存本轮总线和关节反馈，避免停机后的断电掩盖现场。
+            MotionBusCaptureJ60Fault();
+            LegCaptureJ60Fault();
             ManualFreeze();
             manual_fault = fault;
             manual_status = M_FAULT;
@@ -1072,14 +1128,19 @@ static void PollManual(uint8_t cmd, uint8_t bus_ok, float dt, uint8_t gates)
         uint8_t drive = gate_run.phase == RUN_TO_FIRST || gate_run.phase == RUN_TO_THIRD;
         if (gate_run.chassis_phase && (gate_run.phase == RUN_CANCELLED || gate_run.phase == RUN_FAILED))
             gate_run.chassis_phase = RUN_STOP;
-        uint8_t chassis = gate_run.chassis_phase == RUN_CHASSIS || gate_run.chassis_phase == RUN_DELAY;
+        float chassis_speed = 0.0f;
+        if (gate_run.chassis_phase == RUN_CHASSIS){
+            chassis_speed = UP_REAR_CLEAR_MM_S;
+        }else if (gate_run.chassis_phase == RUN_DELAY){
+            chassis_speed = TEST_CHASSIS_MM_S;
+        }
         if (gate_run.phase != RUN_LIFT)
-            gate_run.speed_mm_s = drive ? TEST_TRAVEL_MM_S : (chassis ? TEST_CHASSIS_MM_S : 0.0f);
+            gate_run.speed_mm_s = drive ? UpTravelSpeed(now) : chassis_speed;
         if (drive || (gate_run.phase == RUN_LIFT && gate_run.speed_mm_s > 0.0f))
             LegSetTravelSpeed(WheelRpm(gate_run.speed_mm_s, LEG_TRAVEL_WHEEL_RADIUS_MM));
         else LegCoastTravel();
         if (gate_run.chassis_phase){
-            ChassisSetOutputSpeed(WheelRpm(chassis ? TEST_CHASSIS_MM_S : 0.0f, CHASSIS_WHEEL_RADIUS_MM));
+            ChassisSetOutputSpeed(WheelRpm(chassis_speed, CHASSIS_WHEEL_RADIUS_MM));
             ChassisUpdate(dt);
         }
         LegUpdate(dt);
@@ -1094,13 +1155,16 @@ static uint8_t s_down_front_started;
 static uint8_t s_down_returning[LEG_FRONT_JOINT_NUM];
 static uint32_t s_down_target_ms[LEG_FRONT_JOINT_NUM];
 static StableTimer s_down_stable;
+static uint32_t s_support_tick;
+static float s_support_speed;
 static const float s_home[LEG_FRONT_JOINT_NUM] = {0};
 
 static void DownEnter(uint8_t phase, uint32_t now)
 {
     down_run.phase = phase;
     s_down_phase_ms = now;
-    s_down_stable.tracking = 0U;
+    // 首门通光不打断已连续满足的支撑确认。
+    if (phase != DOWN_OVERRUN) s_down_stable.tracking = 0U;
 }
 
 static uint8_t DownLiftAt(uint8_t first, float mm)
@@ -1116,10 +1180,59 @@ static uint8_t DownJointAt(const float *goal)
     return JointTargetsReached(goal, J60_TEST_END_TOL_RAD) && LegJ60Still();
 }
 
+static uint8_t DownSupportReady(uint32_t now)
+{
+    return Stable(&s_down_stable, DownJointAt(s_vertical) &&
+                  DownLiftAt(0U, MANUAL_LIFT_MM) && DownLiftAt(2U, MANUAL_LIFT_MM), now);
+}
+
+static MotionFault_t DownOverrun(uint32_t now, uint32_t elapsed)
+{
+    uint32_t ticks = now - s_support_tick;
+    s_support_tick = now;
+    down_run.overrun_ms = elapsed;
+    if (down_run.waiting_support) down_run.support_stop_ms += ticks;
+    down_run.overrun_mm += s_support_speed * (0.001f * ticks);
+    float left = DOWN_DRIVE_MM_S * (0.001f * DOWN_OVERRUN_MS) - down_run.overrun_mm;
+    uint8_t ready = DownSupportReady(now);
+    if (elapsed >= DOWN_OVERRUN_MS + DOWN_SUPPORT_TIMEOUT_MS) return MOTION_FAULT_TIMEOUT;
+    if (ready && left <= 0.0f){
+        down_run.waiting_support = 0U;
+        DownEnter(DOWN_LAND, now);
+        return MOTION_FAULT_NONE;
+    }
+    // 从首门开始分散减速，给支撑确认留出时间。剩余距离仍按 v² = 2as 限速。
+    float accel = DOWN_DRIVE_MM_S * 1000.0f / DOWN_SUPPORT_RAMP_MS;
+    if (!ready){
+        float u = fminf(1.0f, (float)elapsed / DOWN_SUPPORT_EASE_MS);
+        float roll = DOWN_DRIVE_MM_S - (DOWN_DRIVE_MM_S - DOWN_SUPPORT_ROLL_MM_S) *
+                     u * u * (3.0f - 2.0f * u);
+        float cap = sqrtf(2.0f * accel * fmaxf(left, 0.0f));
+        float target = fminf(s_support_speed, roll);
+        s_support_speed = fminf(Ramp(s_support_speed, target, accel * ticks * 0.001f), cap);
+    }else{
+        s_support_speed = Ramp(s_support_speed, DOWN_DRIVE_MM_S, accel * ticks * 0.001f);
+    }
+    down_run.support_min_mm_s = fminf(down_run.support_min_mm_s, s_support_speed);
+    if (s_support_speed <= 0.0f && !ready && !down_run.support_stop_mask){
+        uint8_t mask = 0U;
+        if (!DownJointAt(s_vertical)) mask |= 1U;
+        if (!DownLiftAt(0U, MANUAL_LIFT_MM)) mask |= 2U;
+        if (!DownLiftAt(2U, MANUAL_LIFT_MM)) mask |= 4U;
+        down_run.support_stop_mask = mask ? mask : 8U;
+    }
+    down_run.waiting_support = s_support_speed <= 0.0f;
+    return MOTION_FAULT_NONE;
+}
+
 static MotionFault_t DownTracking(void)
 {
     for (uint8_t i = 0; i < LEG_LIFT_NUM; i++){
-        if (!(fabsf(LegGetLiftMm(i) - s_lift_mm[i]) <= MANUAL_LIFT_ERROR_MM)){
+        float lag = s_lift_mm[i] - LegGetLiftMm(i);
+        if (i >= 2U && i < 4U && down_run.phase >= DOWN_WAIT_SECOND && down_run.phase < DOWN_LAND &&
+            lag > down_run.rear_peak_lag_mm[i - 2U])
+            down_run.rear_peak_lag_mm[i - 2U] = lag;
+        if (!(fabsf(lag) <= MANUAL_LIFT_ERROR_MM)){
             RecordLegFault(i, 1U);
             return MOTION_FAULT_LEG;
         }
@@ -1153,26 +1266,49 @@ static void SetDownPairMm(uint8_t first, float mm)
     }
 }
 
-static void DownLiftPair(uint8_t first, float from, float to, uint32_t elapsed, uint32_t duration)
+// 对平滑速度曲线 3u²-2u³ 积分，起止速度和加速度均为零。四腿共用同一目标。
+static void DownLand(uint32_t elapsed)
 {
-    float mm = elapsed >= duration ? to : from + (to - from) * ((float)elapsed / duration);
-    SetDownPairMm(first, mm);
+    const float ramp = DOWN_LAND_RAMP_MS;
+    const float speed = (MANUAL_LIFT_MM - STEP_TUCK_MM) / (DOWN_LAND_MS - ramp);
+    float t = fminf((float)elapsed, DOWN_LAND_MS);
+    float edge = fminf(t, DOWN_LAND_MS - t);
+    float mm;
+    if (edge < ramp){
+        float u = edge / ramp;
+        float distance = speed * ramp * u * u * u * (1.0f - 0.5f * u);
+        mm = t < ramp ? MANUAL_LIFT_MM - distance : STEP_TUCK_MM + distance;
+    }else{
+        mm = MANUAL_LIFT_MM - speed * (t - 0.5f * ramp);
+    }
+    SetDownPairMm(0U, mm);
+    SetDownPairMm(2U, mm);
 }
 
-// B rear extension only. Integrate a trapezoid in mm and ms from the last gate.
-static float DownRearMm(uint32_t elapsed)
+// 用四腿共用的下降目标计算剩余行程，避免反馈噪声引起制动速度波动。
+static float DownLandSpeed(void)
 {
-    const float stroke = MANUAL_LIFT_MM - STEP_TUCK_MM;
-    const float ramp = DOWN_REAR_RAMP_MS;
-    const float peak = DOWN_REAR_PEAK_RPM * 6.283185307f * LEG_LIFT_PITCH_RADIUS_MM /
+    const float brake_mm = (MANUAL_LIFT_MM - STEP_TUCK_MM) * DOWN_BRAKE_STROKE_PCT * 0.01f;
+    float remaining = s_lift_mm[0] - STEP_TUCK_MM;
+    if (remaining >= brake_mm) return DOWN_DRIVE_MM_S;
+    if (remaining <= 0.0f) return 0.0f;
+    float u = remaining / brake_mm;
+    return DOWN_DRIVE_MM_S * u * u * (3.0f - 2.0f * u);
+}
+
+// 前后腿独立计时，按各自的电机轴峰值转速生成梯形伸出轨迹。
+static float DownExtendMm(uint32_t elapsed, float goal, float peak_rpm, float ramp)
+{
+    const float stroke = goal - STEP_TUCK_MM;
+    const float peak = peak_rpm * 6.283185307f * LEG_LIFT_PITCH_RADIUS_MM /
                        (60000.0f * LEG_GEARRATIO);
     const float speed = fminf(peak, stroke / ramp);
     const float end = stroke / speed + ramp;
     float t = (float)elapsed;
-    if (t >= end) return MANUAL_LIFT_MM;
+    if (t >= end) return goal;
     if (t < ramp) return STEP_TUCK_MM + 0.5f * speed * t * t / ramp;
     float left = end - t;
-    if (left < ramp) return MANUAL_LIFT_MM - 0.5f * speed * left * left / ramp;
+    if (left < ramp) return goal - 0.5f * speed * left * left / ramp;
     return STEP_TUCK_MM + speed * (t - 0.5f * ramp);
 }
 
@@ -1198,34 +1334,34 @@ static MotionFault_t DownAdvance(uint32_t now, float dt)
         break;
     case DOWN_WAIT_SECOND:
         if (cleared & 0x01U) return MOTION_FAULT_GATE;
-        if (cleared & 0x02U){
-            if (!DownJointAt(s_flat) || !DownLiftAt(0U, DOWN_FRONT_MM))
-                return MOTION_FAULT_START_POSE;
+        // 锁存第二门通光，保持倒车并继续前摆和伸腿。首门提前通光仍报错。
+        if (down_run.seen & 0x02U){
+            down_run.second_wait_ms = now - s_down_start - down_run.clear_ms[1];
+            if (down_run.second_wait_ms >= DOWN_SUPPORT_TIMEOUT_MS) return MOTION_FAULT_TIMEOUT;
+            if (!DownJointAt(s_flat) || !DownLiftAt(0U, DOWN_FRONT_MM)) break;
             DownEnter(DOWN_WAIT_FIRST, now);
             for (uint8_t i = 0; i < LEG_FRONT_JOINT_NUM; i++) s_down_returning[i] = 1U;
         }
         break;
     case DOWN_WAIT_FIRST:
-        if (cleared & 0x01U) DownEnter(DOWN_OVERRUN, now);
+        DownSupportReady(now);
+        if (cleared & 0x01U){
+            s_support_speed = DOWN_DRIVE_MM_S;
+            down_run.support_min_mm_s = s_support_speed;
+            s_support_tick = now;
+            DownEnter(DOWN_OVERRUN, now);
+        }
         break;
     case DOWN_OVERRUN:
-        // 首门后的倒车时间固定。支撑未就绪时停轮，但不冻结回直和伸腿轨迹。
-        if (Stable(&s_down_stable, DownJointAt(s_vertical) && DownLiftAt(0U, MANUAL_LIFT_MM) &&
-                   DownLiftAt(2U, MANUAL_LIFT_MM), now)){
-            if (elapsed >= DOWN_OVERRUN_MS){
-                down_run.waiting_support = 0U;
-                DownEnter(DOWN_LAND, now);
-            }
-        }else if (elapsed >= DOWN_OVERRUN_MS){
-            down_run.waiting_support = 1U;
-            if (elapsed - DOWN_OVERRUN_MS >= DOWN_SUPPORT_TIMEOUT_MS) return MOTION_FAULT_TIMEOUT;
-        }
+        if (DownOverrun(now, elapsed)) return MOTION_FAULT_TIMEOUT;
         break;
     case DOWN_LAND:
         if (!JointsAt(s_vertical)) return MOTION_FAULT_START_POSE;
+        s_support_speed = Ramp(s_support_speed, DOWN_DRIVE_MM_S,
+                               DOWN_DRIVE_MM_S * (now - s_support_tick) / DOWN_SUPPORT_RAMP_MS);
+        s_support_tick = now;
         if (elapsed >= DOWN_LAND_MS){
-            DownLiftPair(0U, MANUAL_LIFT_MM, STEP_TUCK_MM, elapsed, DOWN_LAND_MS);
-            DownLiftPair(2U, MANUAL_LIFT_MM, STEP_TUCK_MM, elapsed, DOWN_LAND_MS);
+            DownLand(elapsed);
             DownEnter(DOWN_BRAKE, now);
         }
         break;
@@ -1243,10 +1379,10 @@ static MotionFault_t DownAdvance(uint32_t now, float dt)
     }
 
     const float *goal = down_run.phase <= DOWN_WAIT_SECOND ? s_flat : s_vertical;
-    float rate = down_run.phase <= DOWN_WAIT_SECOND ? MANUAL_JOINT_RAD_S : DOWN_J60_RETURN_RAD_S;
+    float rate = down_run.phase <= DOWN_WAIT_SECOND ? DOWN_J60_SWING_RAD_S : DOWN_J60_RETURN_RAD_S;
     for (uint8_t i = 0; i < LEG_FRONT_JOINT_NUM; i++){
         float previous = s_joint_cmd[i];
-        RampJoint(i, goal[i], rate, dt);
+        RampJoint(i, goal[i], rate, dt, 0U);
         if (previous != s_vertical[i] && s_joint_cmd[i] == s_vertical[i] && goal == s_vertical)
             s_down_target_ms[i] = now;
     }
@@ -1256,12 +1392,13 @@ static MotionFault_t DownAdvance(uint32_t now, float dt)
             s_down_front_ms = now;
         }
         if (s_down_front_started)
-            DownLiftPair(0U, STEP_TUCK_MM, DOWN_FRONT_MM, now - s_down_front_ms, DOWN_FRONT_MS);
+            SetDownPairMm(0U, DownExtendMm(now - s_down_front_ms, DOWN_FRONT_MM,
+                                          DOWN_FRONT_PEAK_RPM, DOWN_FRONT_RAMP_MS));
         if (down_run.phase >= DOWN_WAIT_SECOND)
-            SetDownPairMm(2U, DownRearMm(now - s_down_start - down_run.clear_ms[3]));
+            SetDownPairMm(2U, DownExtendMm(now - s_down_start - down_run.clear_ms[3],
+                                          MANUAL_LIFT_MM, DOWN_REAR_PEAK_RPM, DOWN_REAR_RAMP_MS));
     }else if (down_run.phase == DOWN_LAND){
-        DownLiftPair(0U, MANUAL_LIFT_MM, STEP_TUCK_MM, now - s_down_phase_ms, DOWN_LAND_MS);
-        DownLiftPair(2U, MANUAL_LIFT_MM, STEP_TUCK_MM, now - s_down_phase_ms, DOWN_LAND_MS);
+        DownLand(now - s_down_phase_ms);
     }
     return MOTION_FAULT_NONE;
 }
@@ -1285,7 +1422,9 @@ static uint8_t StartDown(uint8_t bus_ok, float dt)
     manual_fault = ManualCheck(bus_ok, dt);
     if (manual_fault) return 0U;
     if (!(DOWN_DRIVE_MM_S > 0 && DOWN_DRIVE_MM_S <= CHASSIS_MAX_SPEED_MM_S &&
-          DOWN_DRIVE_MM_S <= LEG_TRAVEL_MAX_MM_S && DOWN_J60_RETURN_RAD_S > 0.0f)){
+          DOWN_SUPPORT_ROLL_MM_S > 0 && DOWN_SUPPORT_ROLL_MM_S <= DOWN_DRIVE_MM_S &&
+          DOWN_DRIVE_MM_S <= LEG_TRAVEL_MAX_MM_S && DOWN_J60_SWING_RAD_S > 0.0f &&
+          DOWN_J60_RETURN_RAD_S > 0.0f)){
         manual_fault = MOTION_FAULT_CONFIG;
         return 0U;
     }
@@ -1351,20 +1490,23 @@ static void PollDown(uint8_t cmd, uint8_t bus_ok, float dt)
         }
     }
     uint8_t driving = down_run.phase <= DOWN_LAND && !down_run.waiting_support;
-    down_run.speed_mm_s = driving ? -DOWN_DRIVE_MM_S : 0.0f;
+    float speed = DOWN_DRIVE_MM_S;
+    if (down_run.phase == DOWN_OVERRUN) speed = s_support_speed;
+    if (down_run.phase == DOWN_LAND) speed = fminf(s_support_speed, DownLandSpeed());
+    down_run.speed_mm_s = driving ? -speed : 0.0f;
     // 后腿双侧到位后锁存双驱，避免反馈在到位边界波动时反复切换速度环。
-    if (down_run.phase != DOWN_WAIT_SECOND) down_run.dual_drive = 0U;
+    if (!driving || down_run.phase != DOWN_WAIT_SECOND) down_run.dual_drive = 0U;
     else if (DownLiftAt(2U, MANUAL_LIFT_MM)) down_run.dual_drive = 1U;
 
     uint8_t travel_only = driving && down_run.phase >= DOWN_WAIT_FIRST;
     if (down_run.dual_drive || travel_only){
         LegSetTravelSpeed(WheelRpm(down_run.speed_mm_s, LEG_TRAVEL_WHEEL_RADIUS_MM));
-    }else if (down_run.phase <= DOWN_WAIT_SECOND){
+    }else if (driving && down_run.phase <= DOWN_WAIT_SECOND){
         LegCoastTravel();
     }else{
         LegStopTravel();
     }
-    // 第二道门通光后 ChassisCoast 已发零电流，禁止再发 3508 速度环输出。
+    // 切到腿轮单驱后底盘滑行。停车等支撑时两组轮均闭环给零速。
     if (!travel_only){
         ChassisSetOutputSpeed(WheelRpm(down_run.speed_mm_s, CHASSIS_WHEEL_RADIUS_MM));
         ChassisUpdate(dt);
@@ -1455,6 +1597,7 @@ void MotionUpdate(float dt_s)
     bus_ok = MotionBusPoll();
     uint8_t cmd = manual_cmd;
     if (cmd) manual_cmd = 0U;
+    if (cmd == 10U && !s_manual) s_ascent_cmd_ms = HAL_GetTick();
     // 只续接本次一键启动。新指令、暂停或异常取消续接。
     if (s_run_after_vertical){
         if (cmd || s_abort_request || !s_bus_ready || !bus_ok || manual_fault ||
@@ -1583,8 +1726,12 @@ void MotionUpdate(float dt_s)
         if (manual_fault == MOTION_FAULT_START_POSE) RejectManual(cmd, 5U);
         if (!s_pending_lift_cmd && !manual_fault && cmd == 10U){
             if (!(TEST_TRAVEL_MM_S > 0 && TEST_TRAVEL_MM_S <= LEG_TRAVEL_MAX_MM_S &&
-                  TEST_CHASSIS_MM_S > 0 && TEST_CHASSIS_MM_S <= CHASSIS_MAX_SPEED_MM_S))
+                  TEST_CHASSIS_MM_S > 0 && TEST_CHASSIS_MM_S <= CHASSIS_MAX_SPEED_MM_S &&
+                  UP_REAR_CLEAR_MM_S > 0 && UP_REAR_CLEAR_MM_S <= TEST_TRAVEL_MM_S &&
+                  UP_REAR_CLEAR_MM_S <= TEST_CHASSIS_MM_S &&
+                  UP_EXIT_DISTANCE_MM >= 0.0f)){
                 manual_fault = MOTION_FAULT_CONFIG;
+            }
         }
         if (!manual_fault && !s_pending_lift_cmd){
             ManualFreeze();
@@ -1597,6 +1744,7 @@ void MotionUpdate(float dt_s)
                 gate_run = (RunTrace){ .phase = RUN_LIFT };
                 s_lift_drive_started = s_waiting_clear = s_gates_clear.tracking = 0U;
                 s_run_ms = HAL_GetTick();
+                gate_run.vertical_ms = s_run_ms - s_ascent_cmd_ms;
             }
             return;
         }

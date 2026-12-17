@@ -1,0 +1,33 @@
+diff --git a/motor_driver/j60_driver.c b/motor_driver/j60_driver.c
+--- a/motor_driver/j60_driver.c
++++ b/motor_driver/j60_driver.c
+@@ -112,6 +112,6 @@ static void J60SendControl(J60Motor_TypeDef *motor){
+         switch (motor->control.control_mode){
+         case J60_CONTROL_POSITION:
+-            //位置由调用方规划,库内直接转发;速度前馈无接口,固定发0
+-            J60PackControlFrame(motor->control.target, motor->control.velocity_feedforward, J60_POS_KP, J60_POS_KD,motor->control.torque_feedforward, data);
++            J60PackControlFrame(motor->control.target, motor->control.velocity_feedforward,
++                                motor->control.position_kp, J60_POS_KD, motor->control.torque_feedforward, data);
+             break;
+         case J60_CONTROL_VELOCITY:
+@@ -142,4 +142,5 @@ void J60MotorInit(J60Motor_TypeDef *motor, uint8_t id,J60CanSendCallback can_sen
+     motor->can_user = can_user;
+     motor->control.control_mode = J60_CONTROL_POSITION;
++    motor->control.position_kp = J60_POS_KP;
+ 
+     J60SendCommand(motor, J60_CMD_ENABLE, NULL, 0U); //自动使能
+@@ -171,4 +172,5 @@ void J60MotorSetForcePosition(J60Motor_TypeDef *motor, float position_target, fl
+ 
+     motor->control.control_mode = J60_CONTROL_POSITION;
++    motor->control.position_kp = J60_POS_KP;
+     motor->control.velocity_feedforward = 0.0f;
+     motor->control.target = limit(position_target, -40.0f, 40.0f);
+diff --git a/motor_driver/j60_driver.h b/motor_driver/j60_driver.h
+--- a/motor_driver/j60_driver.h
++++ b/motor_driver/j60_driver.h
+@@ -35,4 +35,5 @@ typedef struct
+     float target;
+     float velocity_feedforward; // rad/s, position mode only
++    float position_kp; // reset to the default on each force-position command
+     float torque_feedforward; //前馈
+     J60ControlMode_TypeDef control_mode;

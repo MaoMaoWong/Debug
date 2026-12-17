@@ -153,252 +153,137 @@
         <Ww>
           <count>0</count>
           <WinNumber>1</WinNumber>
-          <ItemText>M3508Group[0].Motor[0].Feedback.Angle</ItemText>
+          <ItemText>s_j60[0].feedback</ItemText>
         </Ww>
         <Ww>
           <count>1</count>
           <WinNumber>1</WinNumber>
-          <ItemText>M3508Group[0].Motor[1].Feedback.Angle</ItemText>
+          <ItemText>s_j60[1].feedback</ItemText>
         </Ww>
         <Ww>
           <count>2</count>
           <WinNumber>1</WinNumber>
-          <ItemText>M2006Motor[5].Feedback.Angle</ItemText>
+          <ItemText>j60_calibrate</ItemText>
         </Ww>
         <Ww>
           <count>3</count>
           <WinNumber>1</WinNumber>
-          <ItemText>M2006Motor[6].Feedback.Angle</ItemText>
+          <ItemText>manual_cmd</ItemText>
         </Ww>
         <Ww>
           <count>4</count>
           <WinNumber>1</WinNumber>
-          <ItemText>M3508Group[1].Motor[0].Feedback.Angle</ItemText>
+          <ItemText>manual_fault</ItemText>
         </Ww>
         <Ww>
           <count>5</count>
           <WinNumber>1</WinNumber>
-          <ItemText>M3508Group[1].Motor[1].Feedback.Angle</ItemText>
+          <ItemText>manual_step</ItemText>
         </Ww>
         <Ww>
           <count>6</count>
           <WinNumber>1</WinNumber>
-          <ItemText>M3508Group[1].Motor[2].Feedback.Angle</ItemText>
+          <ItemText>sensor_gate[0].idle_time_s</ItemText>
         </Ww>
         <Ww>
           <count>7</count>
           <WinNumber>1</WinNumber>
-          <ItemText>M3508Group[1].Motor[3].Feedback.Angle</ItemText>
+          <ItemText>sensor_gate[0].isr_edge_cnt</ItemText>
         </Ww>
         <Ww>
           <count>8</count>
           <WinNumber>1</WinNumber>
-          <ItemText>s_j60[0].feedback</ItemText>
+          <ItemText>j60_cal_status</ItemText>
         </Ww>
         <Ww>
           <count>9</count>
           <WinNumber>1</WinNumber>
-          <ItemText>s_j60[1].feedback</ItemText>
+          <ItemText>j60_boot_status</ItemText>
         </Ww>
         <Ww>
           <count>10</count>
           <WinNumber>1</WinNumber>
-          <ItemText>j60_calibrate</ItemText>
+          <ItemText>j60_boot_failed_at</ItemText>
         </Ww>
         <Ww>
           <count>11</count>
           <WinNumber>1</WinNumber>
-          <ItemText>manual_cmd</ItemText>
+          <ItemText>j60_boot_failed_at</ItemText>
         </Ww>
         <Ww>
           <count>12</count>
           <WinNumber>1</WinNumber>
-          <ItemText>manual_fault</ItemText>
+          <ItemText>j60_fault</ItemText>
         </Ww>
         <Ww>
           <count>13</count>
           <WinNumber>1</WinNumber>
-          <ItemText>manual_step</ItemText>
+          <ItemText>j60_disable_ack</ItemText>
         </Ww>
         <Ww>
           <count>14</count>
           <WinNumber>1</WinNumber>
-          <ItemText>sensor_gate[0].blocked</ItemText>
+          <ItemText>manual_reject</ItemText>
         </Ww>
         <Ww>
           <count>15</count>
           <WinNumber>1</WinNumber>
-          <ItemText>sensor_gate[1].blocked</ItemText>
+          <ItemText>leg_fault.kind</ItemText>
         </Ww>
         <Ww>
           <count>16</count>
           <WinNumber>1</WinNumber>
-          <ItemText>sensor_gate[2].blocked</ItemText>
+          <ItemText>leg_fault.target</ItemText>
         </Ww>
         <Ww>
           <count>17</count>
           <WinNumber>1</WinNumber>
-          <ItemText>sensor_gate[3].blocked</ItemText>
+          <ItemText>leg_fault.actual</ItemText>
         </Ww>
         <Ww>
           <count>18</count>
           <WinNumber>1</WinNumber>
-          <ItemText>sensor_gate[0].raw_level_last</ItemText>
+          <ItemText>leg_fault.error</ItemText>
         </Ww>
         <Ww>
           <count>19</count>
           <WinNumber>1</WinNumber>
-          <ItemText>sensor_gate[1].raw_level_last</ItemText>
+          <ItemText>leg_fault.can_id</ItemText>
         </Ww>
         <Ww>
           <count>20</count>
           <WinNumber>1</WinNumber>
-          <ItemText>sensor_gate[2].raw_level_last</ItemText>
+          <ItemText>lift_zero_samples</ItemText>
         </Ww>
         <Ww>
           <count>21</count>
           <WinNumber>1</WinNumber>
-          <ItemText>sensor_gate[3].raw_level_last</ItemText>
+          <ItemText>j60_fault.velocity_rad_s[0]</ItemText>
         </Ww>
         <Ww>
           <count>22</count>
           <WinNumber>1</WinNumber>
-          <ItemText>sensor_gate[0].idle_time_s</ItemText>
+          <ItemText>j60_fault.velocity_rad_s[1]</ItemText>
         </Ww>
         <Ww>
           <count>23</count>
           <WinNumber>1</WinNumber>
-          <ItemText>sensor_gate[0].isr_edge_cnt</ItemText>
+          <ItemText>lift_fault[0] </ItemText>
         </Ww>
         <Ww>
           <count>24</count>
           <WinNumber>1</WinNumber>
-          <ItemText>j60_cal_status</ItemText>
+          <ItemText>lift_fault[1] </ItemText>
         </Ww>
         <Ww>
           <count>25</count>
           <WinNumber>1</WinNumber>
-          <ItemText>can_diag[1]</ItemText>
+          <ItemText>down_run.failed_at</ItemText>
         </Ww>
         <Ww>
           <count>26</count>
           <WinNumber>1</WinNumber>
-          <ItemText>can_diag[1].j60_enable</ItemText>
-        </Ww>
-        <Ww>
-          <count>27</count>
-          <WinNumber>1</WinNumber>
-          <ItemText>can_diag[1].j60_position</ItemText>
-        </Ww>
-        <Ww>
-          <count>28</count>
-          <WinNumber>1</WinNumber>
-          <ItemText>j60_boot_status</ItemText>
-        </Ww>
-        <Ww>
-          <count>29</count>
-          <WinNumber>1</WinNumber>
-          <ItemText>j60_boot_failed_at</ItemText>
-        </Ww>
-        <Ww>
-          <count>30</count>
-          <WinNumber>1</WinNumber>
-          <ItemText>can2_fault</ItemText>
-        </Ww>
-        <Ww>
-          <count>31</count>
-          <WinNumber>1</WinNumber>
-          <ItemText>can_diag[1].activity</ItemText>
-        </Ww>
-        <Ww>
-          <count>32</count>
-          <WinNumber>1</WinNumber>
-          <ItemText>can_diag[1].tx_free</ItemText>
-        </Ww>
-        <Ww>
-          <count>33</count>
-          <WinNumber>1</WinNumber>
-          <ItemText>can_diag[1].rx</ItemText>
-        </Ww>
-        <Ww>
-          <count>34</count>
-          <WinNumber>1</WinNumber>
-          <ItemText>j60_disable_ack</ItemText>
-        </Ww>
-        <Ww>
-          <count>35</count>
-          <WinNumber>1</WinNumber>
-          <ItemText>j60_tx_failed</ItemText>
-        </Ww>
-        <Ww>
-          <count>36</count>
-          <WinNumber>1</WinNumber>
-          <ItemText>s_j60[0].feedback.update_cnt</ItemText>
-        </Ww>
-        <Ww>
-          <count>37</count>
-          <WinNumber>1</WinNumber>
-          <ItemText>s_j60[1].feedback.update_cnt</ItemText>
-        </Ww>
-        <Ww>
-          <count>38</count>
-          <WinNumber>1</WinNumber>
-          <ItemText>s_j60[0].feedback.age_s</ItemText>
-        </Ww>
-        <Ww>
-          <count>39</count>
-          <WinNumber>1</WinNumber>
-          <ItemText>s_j60[1].feedback.age_s</ItemText>
-        </Ww>
-        <Ww>
-          <count>40</count>
-          <WinNumber>1</WinNumber>
-          <ItemText>j60_boot_failed_at</ItemText>
-        </Ww>
-        <Ww>
-          <count>41</count>
-          <WinNumber>1</WinNumber>
-          <ItemText>j60_fault</ItemText>
-        </Ww>
-        <Ww>
-          <count>42</count>
-          <WinNumber>1</WinNumber>
-          <ItemText>j60_disable_ack</ItemText>
-        </Ww>
-        <Ww>
-          <count>43</count>
-          <WinNumber>1</WinNumber>
-          <ItemText>manual_reject</ItemText>
-        </Ww>
-        <Ww>
-          <count>44</count>
-          <WinNumber>1</WinNumber>
-          <ItemText>leg_fault.kind</ItemText>
-        </Ww>
-        <Ww>
-          <count>45</count>
-          <WinNumber>1</WinNumber>
-          <ItemText>leg_fault.target</ItemText>
-        </Ww>
-        <Ww>
-          <count>46</count>
-          <WinNumber>1</WinNumber>
-          <ItemText>leg_fault.actual</ItemText>
-        </Ww>
-        <Ww>
-          <count>47</count>
-          <WinNumber>1</WinNumber>
-          <ItemText>leg_fault.error</ItemText>
-        </Ww>
-        <Ww>
-          <count>48</count>
-          <WinNumber>1</WinNumber>
-          <ItemText>leg_fault.can_id</ItemText>
-        </Ww>
-        <Ww>
-          <count>49</count>
-          <WinNumber>1</WinNumber>
-          <ItemText>lift_zero_samples</ItemText>
+          <ItemText>down_run.clear_ms[1]</ItemText>
         </Ww>
       </WatchWindow1>
       <Tracepoint>

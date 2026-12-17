@@ -77,3 +77,14 @@ AC5 下这一处就炸出 **83 个错误**，整个工程编不过。
 > 判断方式：编译日志第一行 `*** Using Compiler 'V5.06 ...'` 就是踩坑了，
 > 应该是 `*** Using Compiler 'V6.24'`。团队其他工程（LEG / MOTORTEST / Handler_27）
 > 本来都是 AC6，只有这个新工程漏了标签。
+
+## 4. J60 驱动补丁
+
+本工程使用独立底层库的 J60 速度前馈和位置增益字段。以底层库提交 `2db0e37` 为基线，在工程根目录依次执行以下命令。
+
+```powershell
+git -C 2027LIMITI-ROBOCON_underlying_library apply ../patch/j60_velocity_ff.patch
+git -C 2027LIMITI-ROBOCON_underlying_library apply ../patch/j60_position_kp.patch
+```
+
+底层库已包含 `velocity_feedforward` 时跳过第一条，已包含对应的 `position_kp` 改动时跳过第二条。
