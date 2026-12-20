@@ -81,6 +81,12 @@ typedef struct {
     float support_min_mm_s; // 首门至开始下降的最小倒车指令幅值
     uint8_t support_stop_mask; // 首次停轮原因：1 J60，2 前腿，4 后腿，8 稳定时间不足
     float rear_peak_lag_mm[2]; // 后腿伸出期间最大正向滞后，左后、右后
+    uint32_t chassis_assist_ms; // J60 开始回直到退出底盘助推的时间
+    uint32_t wheel_stop_ms; // 首门至下降前，两只腿轮反馈均低于停车阈值的累计时间
+    uint32_t support_ready_ms; // 首门到支撑确认的时间，失稳后重新记录
+    float spin_fraction; // 本轮后腿伸出时的预转比例，到达 1 后锁存
+    float wheel_at_height_mm_s[2]; // 两侧后腿均达到台阶高度时的左右轮速，倒车为负
+    uint8_t wheel_sampled;
 } DownTrace;
 volatile DownTrace down_run;
 enum DownPhase {
@@ -701,12 +707,13 @@ static float ManualJointTolerance(void)
 // reason 1 顺序错误，2 尚未到位，3 暂停中，4 姿态复核，5 初始姿态不符。
 static void RecordManualReject(uint8_t cmd, uint8_t reason)
 {
+    const float lift_tol = reason == 5U ? UP_START_LIFT_TOL_MM : STEP_LIFT_TOL_MM;
     ManualReject r = { .count = manual_reject.count + 1U, .cmd = cmd,
                        .step = manual_step, .status = manual_status, .reason = reason };
     for (uint8_t i = 0; i < LEG_LIFT_NUM; i++){
         float goal = s_manual ? ManualLiftGoal(i) : STEP_TUCK_MM;
         r.lift_mm[i] = LegGetLiftMm(i) - goal;
-        if (fabsf(r.lift_mm[i]) > STEP_LIFT_TOL_MM) r.mask |= 1U << i;
+        if (!(fabsf(r.lift_mm[i]) <= lift_tol)) r.mask |= 1U << i;
     }
     for (uint8_t i = 0; i < LEG_FRONT_JOINT_NUM; i++){
         float delta = LegGetFrontJointAngle(i) - ManualJointGoal(i);
@@ -1151,6 +1158,7 @@ static void PollManual(uint8_t cmd, uint8_t bus_ok, float dt, uint8_t gates)
 
 // 下台阶由独立指令启动。使用同一套电机反馈、跟随保护和车身光电门顺序。
 static uint32_t s_down_start, s_down_phase_ms, s_down_front_ms;
+static uint32_t s_down_return_start;
 static uint8_t s_down_front_started;
 static uint8_t s_down_returning[LEG_FRONT_JOINT_NUM];
 static uint32_t s_down_target_ms[LEG_FRONT_JOINT_NUM];
@@ -1169,8 +1177,10 @@ static void DownEnter(uint8_t phase, uint32_t now)
 
 static uint8_t DownLiftAt(uint8_t first, float mm)
 {
+    const float tol = (down_run.phase == DOWN_BRAKE && mm == STEP_TUCK_MM)
+                      ? DOWN_END_TUCK_TOL_MM : STEP_LIFT_TOL_MM;
     for (uint8_t i = first; i < first + 2U; i++){
-        if (s_lift_mm[i] != mm || !(fabsf(LegGetLiftMm(i) - mm) <= STEP_LIFT_TOL_MM)) return 0U;
+        if (s_lift_mm[i] != mm || !(fabsf(LegGetLiftMm(i) - mm) <= tol)) return 0U;
     }
     return 1U;
 }
@@ -1186,33 +1196,32 @@ static uint8_t DownSupportReady(uint32_t now)
                   DownLiftAt(0U, MANUAL_LIFT_MM) && DownLiftAt(2U, MANUAL_LIFT_MM), now);
 }
 
+static float DownEase(float u)
+{
+    return u >= 1.0f ? 1.0f : u * u * (3.0f - 2.0f * u);
+}
+
 static MotionFault_t DownOverrun(uint32_t now, uint32_t elapsed)
 {
     uint32_t ticks = now - s_support_tick;
     s_support_tick = now;
     down_run.overrun_ms = elapsed;
     if (down_run.waiting_support) down_run.support_stop_ms += ticks;
+    if (LegTravelStopped()) down_run.wheel_stop_ms += ticks;
     down_run.overrun_mm += s_support_speed * (0.001f * ticks);
-    float left = DOWN_DRIVE_MM_S * (0.001f * DOWN_OVERRUN_MS) - down_run.overrun_mm;
     uint8_t ready = DownSupportReady(now);
-    if (elapsed >= DOWN_OVERRUN_MS + DOWN_SUPPORT_TIMEOUT_MS) return MOTION_FAULT_TIMEOUT;
-    if (ready && left <= 0.0f){
-        down_run.waiting_support = 0U;
-        DownEnter(DOWN_LAND, now);
-        return MOTION_FAULT_NONE;
-    }
-    // 从首门开始分散减速，给支撑确认留出时间。剩余距离仍按 v² = 2as 限速。
+    if (elapsed >= DOWN_OVERRUN_TIMEOUT_MS) return MOTION_FAULT_TIMEOUT;
+    if (!ready) down_run.support_ready_ms = 0U;
+    else if (!down_run.support_ready_ms) down_run.support_ready_ms = elapsed;
+
+    // 仅实测姿态接近支撑位时允许延长滚行。下降仍须通过完整的连续稳定检查。
+    uint8_t extended = JointsAt(s_vertical) && DownLiftAt(0U, MANUAL_LIFT_MM) &&
+                       DownLiftAt(2U, MANUAL_LIFT_MM);
+    float limit = extended ? DOWN_ROLL_LIMIT_MM : DOWN_CLEAR_MM;
+    float left = fmaxf(0.0f, limit - down_run.overrun_mm);
     float accel = DOWN_DRIVE_MM_S * 1000.0f / DOWN_SUPPORT_RAMP_MS;
-    if (!ready){
-        float u = fminf(1.0f, (float)elapsed / DOWN_SUPPORT_EASE_MS);
-        float roll = DOWN_DRIVE_MM_S - (DOWN_DRIVE_MM_S - DOWN_SUPPORT_ROLL_MM_S) *
-                     u * u * (3.0f - 2.0f * u);
-        float cap = sqrtf(2.0f * accel * fmaxf(left, 0.0f));
-        float target = fminf(s_support_speed, roll);
-        s_support_speed = fminf(Ramp(s_support_speed, target, accel * ticks * 0.001f), cap);
-    }else{
-        s_support_speed = Ramp(s_support_speed, DOWN_DRIVE_MM_S, accel * ticks * 0.001f);
-    }
+    // 沿用倒车巡航速度，仅按剩余距离限速。保护停车后不重新起步。
+    s_support_speed = fminf(s_support_speed, sqrtf(2.0f * accel * left));
     down_run.support_min_mm_s = fminf(down_run.support_min_mm_s, s_support_speed);
     if (s_support_speed <= 0.0f && !ready && !down_run.support_stop_mask){
         uint8_t mask = 0U;
@@ -1222,6 +1231,10 @@ static MotionFault_t DownOverrun(uint32_t now, uint32_t elapsed)
         down_run.support_stop_mask = mask ? mask : 8U;
     }
     down_run.waiting_support = s_support_speed <= 0.0f;
+    if (elapsed >= DOWN_LAND_EARLIEST_MS && ready && down_run.overrun_mm >= DOWN_CLEAR_MM){
+        down_run.waiting_support = 0U;
+        DownEnter(DOWN_LAND, now);
+    }
     return MOTION_FAULT_NONE;
 }
 
@@ -1285,15 +1298,12 @@ static void DownLand(uint32_t elapsed)
     SetDownPairMm(2U, mm);
 }
 
-// 用四腿共用的下降目标计算剩余行程，避免反馈噪声引起制动速度波动。
-static float DownLandSpeed(void)
+// 与四腿下降共用时间轴，从保护后的入口速度平滑降到零，不重新加速。
+static float DownLandSpeed(uint32_t elapsed)
 {
-    const float brake_mm = (MANUAL_LIFT_MM - STEP_TUCK_MM) * DOWN_BRAKE_STROKE_PCT * 0.01f;
-    float remaining = s_lift_mm[0] - STEP_TUCK_MM;
-    if (remaining >= brake_mm) return DOWN_DRIVE_MM_S;
-    if (remaining <= 0.0f) return 0.0f;
-    float u = remaining / brake_mm;
-    return DOWN_DRIVE_MM_S * u * u * (3.0f - 2.0f * u);
+    if (elapsed >= DOWN_LAND_MS) return 0.0f;
+    float remaining = (float)(DOWN_LAND_MS - elapsed) / (float)DOWN_LAND_MS;
+    return s_support_speed * DownEase(remaining);
 }
 
 // 前后腿独立计时，按各自的电机轴峰值转速生成梯形伸出轨迹。
@@ -1340,6 +1350,8 @@ static MotionFault_t DownAdvance(uint32_t now, float dt)
             if (down_run.second_wait_ms >= DOWN_SUPPORT_TIMEOUT_MS) return MOTION_FAULT_TIMEOUT;
             if (!DownJointAt(s_flat) || !DownLiftAt(0U, DOWN_FRONT_MM)) break;
             DownEnter(DOWN_WAIT_FIRST, now);
+            s_down_return_start = now;
+            down_run.dual_drive = 1U;
             for (uint8_t i = 0; i < LEG_FRONT_JOINT_NUM; i++) s_down_returning[i] = 1U;
         }
         break;
@@ -1357,9 +1369,6 @@ static MotionFault_t DownAdvance(uint32_t now, float dt)
         break;
     case DOWN_LAND:
         if (!JointsAt(s_vertical)) return MOTION_FAULT_START_POSE;
-        s_support_speed = Ramp(s_support_speed, DOWN_DRIVE_MM_S,
-                               DOWN_DRIVE_MM_S * (now - s_support_tick) / DOWN_SUPPORT_RAMP_MS);
-        s_support_tick = now;
         if (elapsed >= DOWN_LAND_MS){
             DownLand(elapsed);
             DownEnter(DOWN_BRAKE, now);
@@ -1378,6 +1387,13 @@ static MotionFault_t DownAdvance(uint32_t now, float dt)
         return MOTION_FAULT_CONFIG;
     }
 
+    // 跨首门保持双驱，按实测回直角退出一次，避免关节抖动反复接管。
+    if (down_run.phase >= DOWN_WAIT_FIRST && down_run.dual_drive){
+        down_run.chassis_assist_ms = now - s_down_return_start;
+        if (down_run.waiting_support || down_run.phase >= DOWN_LAND ||
+            down_run.chassis_assist_ms >= DOWN_CHASSIS_ASSIST_MS || JointsAt(s_vertical))
+            down_run.dual_drive = 0U;
+    }
     const float *goal = down_run.phase <= DOWN_WAIT_SECOND ? s_flat : s_vertical;
     float rate = down_run.phase <= DOWN_WAIT_SECOND ? DOWN_J60_SWING_RAD_S : DOWN_J60_RETURN_RAD_S;
     for (uint8_t i = 0; i < LEG_FRONT_JOINT_NUM; i++){
@@ -1422,7 +1438,9 @@ static uint8_t StartDown(uint8_t bus_ok, float dt)
     manual_fault = ManualCheck(bus_ok, dt);
     if (manual_fault) return 0U;
     if (!(DOWN_DRIVE_MM_S > 0 && DOWN_DRIVE_MM_S <= CHASSIS_MAX_SPEED_MM_S &&
-          DOWN_SUPPORT_ROLL_MM_S > 0 && DOWN_SUPPORT_ROLL_MM_S <= DOWN_DRIVE_MM_S &&
+          DOWN_SPIN_START_MM > STEP_TUCK_MM && DOWN_SPIN_START_MM < DOWN_SPIN_FULL_MM &&
+          DOWN_SPIN_FULL_MM <= STEP_HEIGHT_MM && DOWN_SPIN_FULL_MM <= MANUAL_LIFT_MM &&
+          DOWN_CLEAR_MM > 0.0f && DOWN_ROLL_LIMIT_MM >= DOWN_CLEAR_MM &&
           DOWN_DRIVE_MM_S <= LEG_TRAVEL_MAX_MM_S && DOWN_J60_SWING_RAD_S > 0.0f &&
           DOWN_J60_RETURN_RAD_S > 0.0f)){
         manual_fault = MOTION_FAULT_CONFIG;
@@ -1459,8 +1477,30 @@ static uint8_t StartDown(uint8_t bus_ok, float dt)
     return 1U;
 }
 
+// 按较短一侧实测伸出量预转。跨越回直切换时继续同一斜坡，收腿时不反向降速。
+static void DownSpinUp(void)
+{
+    float rear = fminf(LegGetLiftMm(2U), LegGetLiftMm(3U));
+    if (rear > DOWN_SPIN_START_MM && down_run.spin_fraction < 1.0f){
+        float u = (rear - DOWN_SPIN_START_MM) / (DOWN_SPIN_FULL_MM - DOWN_SPIN_START_MM);
+        down_run.spin_fraction = fmaxf(down_run.spin_fraction, DownEase(u));
+    }
+    if (!down_run.wheel_sampled && rear >= STEP_HEIGHT_MM){
+        for (uint8_t i = 0; i < LEG_TRAVEL_NUM; ++i)
+            down_run.wheel_at_height_mm_s[i] = LegTravelSpeedMmS(i);
+        down_run.wheel_sampled = 1U;
+    }
+}
+
+static uint8_t DownDriving(void)
+{
+    return down_run.phase <= DOWN_LAND && !down_run.waiting_support &&
+           (down_run.phase != DOWN_LAND || s_support_speed > 0.0f);
+}
+
 static void PollDown(uint8_t cmd, uint8_t bus_ok, float dt)
 {
+    uint32_t now = 0U;
     if (down_run.phase == DOWN_RELEASED) return;
     if (cmd == 100U || !j60_calibrate){
         down_run.phase = DOWN_RELEASED;
@@ -1473,11 +1513,12 @@ static void PollDown(uint8_t cmd, uint8_t bus_ok, float dt)
     if (down_run.phase <= DOWN_DONE){
         MotionFault_t fault = ManualCheck(bus_ok, dt);
         if (!fault) fault = DownTracking();
+        now = HAL_GetTick();
         uint8_t pause = cmd == 99U || s_abort_request || j60_calibrate != 3U;
         if (!fault && !pause && down_run.phase != DOWN_DONE)
-            fault = DownAdvance(HAL_GetTick(), dt);
-        if (!fault && !pause && !down_run.waiting_support &&
-            down_run.phase >= DOWN_WAIT_FIRST && down_run.phase <= DOWN_LAND &&
+            fault = DownAdvance(now, dt);
+        if (!fault && !pause && DownDriving() && !down_run.dual_drive &&
+            down_run.phase >= DOWN_WAIT_FIRST &&
             !ChassisCoast()) fault = MOTION_FAULT_CAN;
         if (fault || pause){
             down_run.failed_at = down_run.phase;
@@ -1489,19 +1530,21 @@ static void PollDown(uint8_t cmd, uint8_t bus_ok, float dt)
             ManualFreeze();
         }
     }
-    uint8_t driving = down_run.phase <= DOWN_LAND && !down_run.waiting_support;
+    uint8_t driving = DownDriving();
     float speed = DOWN_DRIVE_MM_S;
     if (down_run.phase == DOWN_OVERRUN) speed = s_support_speed;
-    if (down_run.phase == DOWN_LAND) speed = fminf(s_support_speed, DownLandSpeed());
+    if (down_run.phase == DOWN_LAND) speed = DownLandSpeed(now - s_down_phase_ms);
     down_run.speed_mm_s = driving ? -speed : 0.0f;
-    // 后腿双侧到位后锁存双驱，避免反馈在到位边界波动时反复切换速度环。
-    if (!driving || down_run.phase != DOWN_WAIT_SECOND) down_run.dual_drive = 0U;
-    else if (DownLiftAt(2U, MANUAL_LIFT_MM)) down_run.dual_drive = 1U;
+    if (driving && down_run.phase >= DOWN_WAIT_SECOND && down_run.phase < DOWN_LAND &&
+        !down_run.wheel_sampled) DownSpinUp();
+    if (!driving) down_run.dual_drive = 0U;
+    else if (down_run.phase == DOWN_WAIT_SECOND && down_run.spin_fraction > 0.0f)
+        down_run.dual_drive = 1U;
 
-    uint8_t travel_only = driving && down_run.phase >= DOWN_WAIT_FIRST;
-    if (down_run.dual_drive || travel_only){
-        LegSetTravelSpeed(WheelRpm(down_run.speed_mm_s, LEG_TRAVEL_WHEEL_RADIUS_MM));
-    }else if (driving && down_run.phase <= DOWN_WAIT_SECOND){
+    uint8_t travel_only = driving && !down_run.dual_drive && down_run.phase >= DOWN_WAIT_FIRST;
+    if (driving && down_run.spin_fraction > 0.0f){
+        LegSetTravelSpeed(WheelRpm(down_run.speed_mm_s * down_run.spin_fraction, LEG_TRAVEL_WHEEL_RADIUS_MM));
+    }else if (driving){
         LegCoastTravel();
     }else{
         LegStopTravel();
@@ -1721,7 +1764,7 @@ void MotionUpdate(float dt_s)
         }
         if (!s_pending_lift_cmd && !manual_fault && (!JointsAt(s_vertical) || !LegJ60Still())) manual_fault = MOTION_FAULT_START_POSE;
         for (uint8_t i = 0; !s_pending_lift_cmd && !manual_fault && i < LEG_LIFT_NUM; i++){
-            if (fabsf(LegGetLiftMm(i) - STEP_TUCK_MM) > STEP_LIFT_TOL_MM) manual_fault = MOTION_FAULT_START_POSE;
+            if (!(fabsf(LegGetLiftMm(i) - STEP_TUCK_MM) <= UP_START_LIFT_TOL_MM)) manual_fault = MOTION_FAULT_START_POSE;
         }
         if (manual_fault == MOTION_FAULT_START_POSE) RejectManual(cmd, 5U);
         if (!s_pending_lift_cmd && !manual_fault && cmd == 10U){

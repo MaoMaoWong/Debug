@@ -553,6 +553,13 @@ void LegSetTravelSpeed(float output_rpm)
     }
 }
 
+float LegTravelSpeedMmS(uint8_t wheel)
+{
+    if (wheel >= LEG_TRAVEL_NUM) return 0.0f;
+    float rpm = M2006Motor[LEG_TRAVEL_ID_BASE + wheel].Feedback.Speed;
+    return rpm * s_travel_dir[wheel] / WheelRpm(1.0f, LEG_TRAVEL_WHEEL_RADIUS_MM);
+}
+
 void LegCoastTravel(void)
 {
     uint8_t i;

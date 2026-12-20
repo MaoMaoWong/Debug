@@ -70,6 +70,7 @@
 /* 下台阶 0x0B，速度为倒车速率，方向在输出时取负。 */
 #define DOWN_DRIVE_MM_S            DRIVE_SPEED_MM_S
 #define DOWN_J60_RETURN_RAD_S      5.40f         // 下台阶第二道门通光后，J60 回直角速度
+#define DOWN_CHASSIS_ASSIST_MS     320U          // J60 回直期间底盘与腿轮同速驱动的最长时间
 #define DOWN_J60_RETURN_LAG_RAD    0.24f         // 仅回直方向的跟随滞后，约 13.75°
 #define DOWN_J60_SETTLE_MS         100U          // 目标到达竖直后保留跟随容差的最长时间
 #define DOWN_FRONT_MM              MANUAL_LIFT_MM // 前后支撑等高
@@ -77,21 +78,21 @@
 #define DOWN_REAR_PEAK_RPM         6000U         // 下阶后腿伸出，3508 电机轴峰值
 #define DOWN_FRONT_RAMP_MS         40U           // 前腿伸出时加减速各用时
 #define DOWN_REAR_RAMP_MS          60U           // 后腿伸出时加减速各用时
-#define DOWN_OVERRUN_MS            250U          // 首门后按满速等效时间累计指令距离，约 150 mm
-#define DOWN_SUPPORT_ROLL_MM_S     300.0f        // 支撑确认期间的倒车目标，接近距离上限仍须制动
-#define DOWN_SUPPORT_EASE_MS       150U          // 首门通光后平滑降到低速的时间
-#if !DOWN_SUPPORT_EASE_MS
-#error Invalid support easing duration
-#endif
-#define DOWN_SUPPORT_RAMP_MS       200U          // 支撑偏晚时，满速至零速及恢复的斜坡时间
-#if !DOWN_SUPPORT_RAMP_MS || DOWN_SUPPORT_RAMP_MS > 2U * DOWN_OVERRUN_MS
-#error Invalid support ramp
+#define DOWN_SPIN_START_MM         200.0f        // 两侧后腿均伸至此处后开始预转
+#define DOWN_SPIN_FULL_MM          280.0f        // 腿轮目标线速度与底盘一致
+#define DOWN_CLEAR_MM              150.0f        // 首门后允许下降的最小指令位移
+#define DOWN_ROLL_LIMIT_MM         240.0f        // 四腿伸出且关节接近竖直，等待稳定时的指令位移上限
+#define DOWN_SUPPORT_RAMP_MS       200U          // 用于距离保护的满速制动时间
+#define DOWN_OVERRUN_TIMEOUT_MS    2250U         // 保持原首门后的总超时
+#if !DOWN_SUPPORT_RAMP_MS
+#error Invalid support speed profile
 #endif
 #define DOWN_SUPPORT_TIMEOUT_MS    2000U         // 额外停车等回直和四腿到位的上限
 #define DOWN_LAND_MS               620U
-#define DOWN_BRAKE_STROKE_PCT     30U           // 最后 30% 下降行程内平滑降低倒车速度
-#if !DOWN_BRAKE_STROKE_PCT || DOWN_BRAKE_STROKE_PCT > 100U
-#error Invalid landing brake stroke
+#define DOWN_END_TUCK_TOL_MM       3.0f          // 仅下阶落地停车时检查四腿收回位置
+#define DOWN_LAND_EARLIEST_MS      151U          // 首门后最早请求，仍须达到最小位移并确认稳定
+#if DOWN_LAND_EARLIEST_MS >= DOWN_OVERRUN_TIMEOUT_MS
+#error Invalid earliest landing time
 #endif
 #define DOWN_LAND_RAMP_MS          120U          // 车身下降起步和落地各用时
 #if !DOWN_LAND_RAMP_MS || 2U * DOWN_LAND_RAMP_MS > DOWN_LAND_MS
@@ -145,7 +146,8 @@
 #define MANUAL_RETRACT_RATE_MM_S      ((MANUAL_LIFT_MM - STEP_TUCK_MM) * 1000.0f / MANUAL_RETRACT_DURATION_MS)
 #define LEG_LIFT_MIN_MM            (-3.141593f)
 #define LEG_LIFT_MAX_MM            410.0f        // 软件上限，机械行程另有余量
-#define STEP_LIFT_TOL_MM           0.628319f
+#define STEP_LIFT_TOL_MM           3.0f
+#define UP_START_LIFT_TOL_MM       5.0f          // 仅直立后启动顶升时检查四腿收回位置
 #define STEP_FRONT_CLEAR_MM        STEP_LIFT_TOL_MM
 #define STEP_LIFT_RATE_MM_S        37.6991f
 

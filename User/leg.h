@@ -59,6 +59,7 @@ uint8_t LegIsFrontJointOnline(uint8_t leg);
 
 // 后轮输出轴 rpm，正向前，0 制动
 void LegSetTravelSpeed(float output_rpm);
+float LegTravelSpeedMmS(uint8_t wheel); // 左0右1，向前为正
 
 void LegStopTravel(void);
 void LegCoastTravel(void); // 零电流随动
